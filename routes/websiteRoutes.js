@@ -2,7 +2,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import {
   suggestLocations, suggestDestinations, checkServiceable, reverseLocation, getDistance, listVehicleTypes, getWebConfig, validateCouponApi, listCouponsApi, calculateFareApi,
-  createBooking, getBooking, downloadReceipt, createPaymentOrder, createDirectPaymentOrder, verifyPayment, notifyBookingConfirmed,
+  createBooking, getBooking, downloadReceipt, createPaymentOrder, createDirectPaymentOrder, verifyPayment, notifyBookingConfirmed, getGoogleReviews,
 } from '../controllers/websiteController.js';
 import { submitContactInquiry } from '../controllers/contactController.js';
 import { publicListBlogs, publicGetBlog } from '../controllers/adminBlogController.js';
@@ -46,5 +46,6 @@ router.post('/contact', contactLimiter, submitContactInquiry);
 // Public blog APIs
 router.get('/blogs', limiter(60), publicCache(60, 0), publicListBlogs);
 router.get('/blogs/:slug', limiter(60), publicCache(120, 0), publicGetBlog);
+router.get('/google-reviews', limiter(30), getGoogleReviews);
 
 export default router;

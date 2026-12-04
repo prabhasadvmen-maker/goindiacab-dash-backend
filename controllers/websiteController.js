@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import Razorpay from 'razorpay';
+import axios from '../services/httpClient.js';
 import WebCity from '../models/WebCity.js';
 import WebFareRule from '../models/WebFareRule.js';
 import WebAddon from '../models/WebAddon.js';
@@ -680,6 +681,52 @@ export const createDirectPaymentOrder = async (req, res) => {
   } catch (err) {
     console.error('createDirectPaymentOrder:', err);
     fail(res, 500, 'SERVER_ERROR', 'Could not start payment');
+  }
+};
+
+// GET /api/google-reviews - fetch real Google reviews from Google My Business (Places API)
+let reviewsCache = null;
+let reviewsCacheAt = 0;
+const REVIEWS_CACHE_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+export const getGoogleReviews = async (req, res) => {
+  try {
+    const placeId = process.env.GOOGLE_PLACE_ID;
+    const apiKey = process.env.GOOGLE_MAP_SERVER_API || process.env.GOOGLE_MAP_API;
+    if (!placeId || !apiKey) return res.json({ reviews: [], rating: 0, totalReviews: 0 });
+
+    if (reviewsCache && Date.now() - reviewsCacheAt < REVIEWS_CACHE_MS) {
+      return res.json(reviewsCache);
+    }
+
+    const response = await axios({
+      method: 'get',
+      url: `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`,
+      headers: {
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask': 'rating,userRatingCount,reviews',
+      },
+      timeout: 8000,
+    });
+
+    const data = response.data;
+    const reviews = (data.reviews || [])
+      .filter((r) => r.rating >= 4)
+      .slice(0, 6)
+      .map((r) => ({
+        name: r.authorAttribution?.displayName || 'Customer',
+        rating: r.rating,
+        text: r.text?.text || '',
+        date: r.relativePublishTimeDescription || '',
+        photoUrl: r.authorAttribution?.photoUri || '',
+      }));
+
+    reviewsCache = { reviews, rating: data.rating || 0, totalReviews: data.userRatingCount || 0 };
+    reviewsCacheAt = Date.now();
+    res.json(reviewsCache);
+  } catch (err) {
+    console.error('getGoogleReviews:', err.response?.data || err.message);
+    res.json({ reviews: [], rating: 0, totalReviews: 0 });
   }
 };
 
