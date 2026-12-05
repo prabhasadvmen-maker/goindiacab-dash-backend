@@ -401,7 +401,10 @@ const sendWhatsApp = async (mobile, booking) => {
   const { trip, vehicle, fare, bookingId, passenger } = booking;
   const cash = fare.paymentOption === 'cash';
   const tripType = TRIP_LABEL[trip.tripType] || trip.tripType;
-  const payment = cash ? `Pay Rs.${fare.payLater} to driver` : `Paid Rs.${fare.paidNow || fare.total} online`;
+  const paymentLine = cash ? `Pay Rs.${fare.payLater} to driver` : `Paid Rs.${fare.paidNow || fare.total} online`;
+  const extraKmLine = fare.includedKm > 0 && fare.extraKmRate > 0
+    ? `${paymentLine} | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km`
+    : paymentLine;
   try {
     await waPost(mobile, process.env.WHATSAPP_TEMPLATE_NAME, [
       passenger.name,
@@ -412,7 +415,7 @@ const sendWhatsApp = async (mobile, booking) => {
       fmtPickup(trip.date, trip.time),
       [vehicle.name, vehicle.model].filter(Boolean).join(' '),
       `Rs.${fare.total}`,
-      payment,
+      extraKmLine,
       passenger.pickupAddress || trip.from,
     ]);
     return true;
@@ -427,8 +430,10 @@ const sendOwnerWhatsApp = async (booking) => {
   const { trip, vehicle, fare, bookingId, passenger } = booking;
   const tripType = TRIP_LABEL[trip.tripType] || trip.tripType;
   const cash = fare.paymentOption === 'cash';
-  // booking_confirmed_user template: {{1}}=name {{2}}=bookingId {{3}}=tripType {{4}}=from {{5}}=to {{6}}=datetime {{7}}=cab {{8}}=totalFare {{9}}=payment {{10}}=pickupAddress
-  const payMode = cash ? `Pay Rs.${fare.total} to Driver` : `Paid Rs.${fare.paidNow || fare.total} Online`;
+  const paymentLine = cash ? `Pay Rs.${fare.total} to Driver` : `Paid Rs.${fare.paidNow || fare.total} Online`;
+  const extraKmLine = fare.includedKm > 0 && fare.extraKmRate > 0
+    ? `${paymentLine} | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km`
+    : paymentLine;
   try {
     await waPost(process.env.WHATSAPP_OWNER_PHONE, process.env.WHATSAPP_TEMPLATE_NAME, [
       `OWNER ALERT - ${passenger.name} (${passenger.mobile})`,
@@ -439,7 +444,7 @@ const sendOwnerWhatsApp = async (booking) => {
       fmtPickup(trip.date, trip.time),
       [vehicle.name, vehicle.model].filter(Boolean).join(' '),
       `Rs.${fare.total}`,
-      payMode,
+      extraKmLine,
       passenger.pickupAddress || trip.from,
     ]);
     return true;
@@ -457,6 +462,9 @@ const sendDriverWhatsApp = async (booking) => {
   const cash = fare.paymentOption === 'cash';
   const tripType = TRIP_LABEL[trip.tripType] || trip.tripType;
   const collect = cash ? `Rs.${fare.total}` : `Rs.${fare.payLater}`;
+  const extraKmLine = fare.includedKm > 0 && fare.extraKmRate > 0
+    ? `${collect} | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km`
+    : collect;
   try {
     await waPost(d.phone, process.env.WHATSAPP_DRIVER_TEMPLATE_NAME, [
       d.name,
@@ -470,7 +478,7 @@ const sendDriverWhatsApp = async (booking) => {
       `+91${String(passenger.mobile).replace(/\D/g, '').replace(/^91/, '')}`,
       passenger.pickupAddress || trip.from,
       `Rs.${fare.total}`,
-      collect,
+      extraKmLine,
     ]);
     return true;
   } catch (err) {
