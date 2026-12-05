@@ -426,12 +426,13 @@ const sendOwnerWhatsApp = async (booking) => {
   if (!waReady() || !process.env.WHATSAPP_OWNER_PHONE) return false;
   const { trip, vehicle, fare, bookingId, passenger } = booking;
   const tripType = TRIP_LABEL[trip.tripType] || trip.tripType;
-  const payMode = fare.paymentOption === 'cash' ? 'Pay to Driver' : `Paid Rs.${fare.paidNow || fare.total} Online`;
+  const cash = fare.paymentOption === 'cash';
+  // booking_confirmed_user template: {{1}}=name {{2}}=bookingId {{3}}=tripType {{4}}=from {{5}}=to {{6}}=datetime {{7}}=cab {{8}}=totalFare {{9}}=payment {{10}}=pickupAddress
+  const payMode = cash ? `Pay Rs.${fare.total} to Driver` : `Paid Rs.${fare.paidNow || fare.total} Online`;
   try {
     await waPost(process.env.WHATSAPP_OWNER_PHONE, process.env.WHATSAPP_TEMPLATE_NAME, [
+      `OWNER ALERT - ${passenger.name} (${passenger.mobile})`,
       bookingId,
-      passenger.name,
-      passenger.mobile,
       tripType,
       trip.from,
       trip.to || 'Local',
@@ -439,6 +440,7 @@ const sendOwnerWhatsApp = async (booking) => {
       [vehicle.name, vehicle.model].filter(Boolean).join(' '),
       `Rs.${fare.total}`,
       payMode,
+      passenger.pickupAddress || trip.from,
     ]);
     return true;
   } catch (err) {
