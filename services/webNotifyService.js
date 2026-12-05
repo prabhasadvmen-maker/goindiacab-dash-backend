@@ -456,17 +456,17 @@ const sendDriverWhatsApp = async (booking) => {
   const cash = fare.paymentOption === 'cash';
   const collect = cash ? `Rs.${fare.total}` : `Rs.${fare.payLater}`;
   const extraKm = fare.includedKm > 0 && fare.extraKmRate > 0
-    ? ` | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km` : '';
-  // booking_confirmation: {{1}}=name {{2}}=bookingId {{3}}=from {{4}}=to {{5}}=datetime {{6}}=cab {{7}}=payment
+    ? `, Extra: Rs.${fare.extraKmRate}/km` : '';
+  const distInfo = fare.includedKm > 0 ? `${fare.includedKm} km included${extraKm}` : '';
   try {
     await waPost(d.phone, 'booking_confirmation', [
       d.name,
       bookingId,
-      `${trip.from} | Passenger: ${passenger.name}, +91${String(passenger.mobile).replace(/\D/g, '').replace(/^91/, '')}`,
+      trip.from,
       trip.to || 'Local',
-      fmtPickup(trip.date, trip.time),
-      `${[vehicle.name, vehicle.model].filter(Boolean).join(' ')} | Pickup: ${passenger.pickupAddress || trip.from}`,
-      `Collect ${collect}${extraKm}`,
+      `${fmtPickup(trip.date, trip.time)}`,
+      `${[vehicle.name, vehicle.model].filter(Boolean).join(' ')}${distInfo ? ` | ${distInfo}` : ''}`,
+      `Collect ${collect} | Passenger: ${passenger.name}, +91${String(passenger.mobile).replace(/\D/g, '').replace(/^91/, '')} | Pickup: ${passenger.pickupAddress || trip.from}`,
     ]);
     return true;
   } catch (err) {
@@ -483,7 +483,10 @@ const sendUserDriverAssignedWhatsApp = async (booking) => {
   const cash = fare.paymentOption === 'cash';
   const payLine = cash ? `Pay Rs.${fare.payLater} to driver` : `Paid Rs.${fare.paidNow || fare.total} online`;
   const extraKm = fare.includedKm > 0 && fare.extraKmRate > 0
-    ? ` | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km` : '';
+    ? `, Extra: Rs.${fare.extraKmRate}/km` : '';
+  const distInfo = fare.includedKm > 0 ? `${fare.includedKm} km included${extraKm}` : '';
+  const driverPhone = d.phone ? `+91${String(d.phone).replace(/\D/g, '').replace(/^91/, '')}` : '';
+  const vehicleInfo = [d.vehicleNumber, d.vehicleModel || [vehicle.name, vehicle.model].filter(Boolean).join(' ')].filter(Boolean).join(' | ');
   try {
     await waPost(passenger.mobile, 'booking_confirmation', [
       passenger.name,
@@ -491,8 +494,8 @@ const sendUserDriverAssignedWhatsApp = async (booking) => {
       trip.from,
       trip.to || 'Local',
       fmtPickup(trip.date, trip.time),
-      `Driver: ${d.name}, +91${String(d.phone || '').replace(/\D/g, '').replace(/^91/, '')}${d.vehicleNumber ? `, Vehicle: ${d.vehicleNumber}` : ''}`,
-      `${payLine}${extraKm}`,
+      `Driver: ${d.name}${driverPhone ? `, ${driverPhone}` : ''}${vehicleInfo ? ` | ${vehicleInfo}` : ''}`,
+      `${payLine}${distInfo ? ` | ${distInfo}` : ''}`,
     ]);
     return true;
   } catch (err) {
