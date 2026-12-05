@@ -372,7 +372,7 @@ export const createBooking = async (req, res) => {
     const pickupAddress = String(passenger.pickupAddress || '').trim();
 
     if (name.length < 2) return fail(res, 400, 'VALIDATION_ERROR', 'Passenger name is required');
-    if (!/^[6-9]\d{9}$/.test(mobile)) return fail(res, 400, 'VALIDATION_ERROR', 'Enter a valid 10-digit mobile number');
+    if (mobile.length < 5) return fail(res, 400, 'VALIDATION_ERROR', 'Enter a valid mobile number');
     if (email && !/^\S+@\S+\.\S+$/.test(email)) return fail(res, 400, 'VALIDATION_ERROR', 'Enter a valid email');
     if (!pickupAddress) return fail(res, 400, 'VALIDATION_ERROR', 'Pickup address is required');
     if (!trip.from || !/^\d{4}-\d{2}-\d{2}$/.test(trip.date || '') || !/^\d{2}:\d{2}$/.test(trip.time || '')) {
@@ -656,7 +656,7 @@ export const createDirectPaymentOrder = async (req, res) => {
     const { name, phone, email, amount } = req.body || {};
     const amountNum = Number(amount);
     if (!name || String(name).trim().length < 2) return fail(res, 400, 'VALIDATION_ERROR', 'Name is required');
-    if (!phone || !/^[6-9]\d{9}$/.test(String(phone).replace(/\D/g, '').slice(-10))) return fail(res, 400, 'VALIDATION_ERROR', 'Valid 10-digit phone is required');
+    if (!phone || String(phone).replace(/\D/g, '').length < 5) return fail(res, 400, 'VALIDATION_ERROR', 'Valid phone number is required');
     if (!amountNum || amountNum < 1) return fail(res, 400, 'VALIDATION_ERROR', 'Valid amount is required');
     const amountPaise = Math.round(amountNum * 100);
     if (amountPaise < 100) return fail(res, 400, 'INVALID_AMOUNT', 'Amount must be at least ₹1');
@@ -749,3 +749,4 @@ export const notifyBookingConfirmed = async (req, res) => {
     fail(res, 500, 'SERVER_ERROR', 'Could not send notification');
   }
 };
+

@@ -422,6 +422,31 @@ const sendWhatsApp = async (mobile, booking) => {
   }
 };
 
+const sendOwnerWhatsApp = async (booking) => {
+  if (!waReady() || !process.env.WHATSAPP_OWNER_PHONE) return false;
+  const { trip, vehicle, fare, bookingId, passenger } = booking;
+  const tripType = TRIP_LABEL[trip.tripType] || trip.tripType;
+  const payMode = fare.paymentOption === 'cash' ? 'Pay to Driver' : `Paid Rs.${fare.paidNow || fare.total} Online`;
+  try {
+    await waPost(process.env.WHATSAPP_OWNER_PHONE, process.env.WHATSAPP_TEMPLATE_NAME, [
+      bookingId,
+      passenger.name,
+      passenger.mobile,
+      tripType,
+      trip.from,
+      trip.to || 'Local',
+      fmtPickup(trip.date, trip.time),
+      [vehicle.name, vehicle.model].filter(Boolean).join(' '),
+      `Rs.${fare.total}`,
+      payMode,
+    ]);
+    return true;
+  } catch (err) {
+    console.error('WhatsApp owner notify failed:', err.response?.data || err.message);
+    return false;
+  }
+};
+
 const sendDriverWhatsApp = async (booking) => {
   if (!waReady() || !process.env.WHATSAPP_DRIVER_TEMPLATE_NAME) return false;
   const d = driverOf(booking);
@@ -491,6 +516,7 @@ export const sendBookingConfirmation = async (booking) => {
   if (booking.passenger.mobile) {
     result.whatsappSent = await sendWhatsApp(booking.passenger.mobile, booking);
   }
+  sendOwnerWhatsApp(booking).catch(() => {});
   return result;
 };
 
