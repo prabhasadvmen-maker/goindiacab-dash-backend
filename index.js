@@ -48,6 +48,13 @@ app.use(cors(corsOptions));
 // gzip JSON / text responses: a few KB instead of hundreds, which matters most on a small instance's uplink.
 app.use(compression());
 
+// Strip Content-Encoding from incoming requests so body-parser never tries to decompress brotli/gzip bodies.
+// Clients should not compress request bodies; if they do, we ignore the encoding and parse as-is.
+app.use((req, _res, next) => {
+  delete req.headers['content-encoding'];
+  next();
+});
+
 // JSON Body Parser with increased limit for Base64 images
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
