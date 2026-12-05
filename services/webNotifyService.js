@@ -450,29 +450,53 @@ const sendOwnerWhatsApp = async (booking) => {
 };
 
 const sendDriverWhatsApp = async (booking) => {
-  if (!waReady() || !process.env.WHATSAPP_DRIVER_TEMPLATE_NAME) return false;
   const d = driverOf(booking);
-  if (!d?.phone) return false;
+  if (!waReady() || !d?.phone) return false;
   const { trip, vehicle, fare, bookingId, passenger } = booking;
   const cash = fare.paymentOption === 'cash';
   const collect = cash ? `Rs.${fare.total}` : `Rs.${fare.payLater}`;
-  const extraKmLine = fare.includedKm > 0 && fare.extraKmRate > 0
-    ? `Collect ${collect} | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km`
-    : `Collect ${collect}`;
+  const extraKm = fare.includedKm > 0 && fare.extraKmRate > 0
+    ? ` | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km` : '';
   // booking_confirmation: {{1}}=name {{2}}=bookingId {{3}}=from {{4}}=to {{5}}=datetime {{6}}=cab {{7}}=payment
   try {
     await waPost(d.phone, 'booking_confirmation', [
-      `${d.name} (Driver)`,
+      d.name,
       bookingId,
-      `${trip.from} | Passenger: ${passenger.name} ${passenger.mobile}`,
+      `${trip.from} | Passenger: ${passenger.name}, +91${String(passenger.mobile).replace(/\D/g, '').replace(/^91/, '')}`,
       trip.to || 'Local',
       fmtPickup(trip.date, trip.time),
-      [vehicle.name, vehicle.model].filter(Boolean).join(' '),
-      extraKmLine,
+      `${[vehicle.name, vehicle.model].filter(Boolean).join(' ')} | Pickup: ${passenger.pickupAddress || trip.from}`,
+      `Collect ${collect}${extraKm}`,
     ]);
     return true;
   } catch (err) {
     console.error('WhatsApp driver send failed:', err.response?.data || err.message);
+    return false;
+  }
+};
+
+const sendUserDriverAssignedWhatsApp = async (booking) => {
+  if (!waReady()) return false;
+  const d = driverOf(booking);
+  if (!d?.name) return false;
+  const { trip, vehicle, fare, bookingId, passenger } = booking;
+  const cash = fare.paymentOption === 'cash';
+  const payLine = cash ? `Pay Rs.${fare.payLater} to driver` : `Paid Rs.${fare.paidNow || fare.total} online`;
+  const extraKm = fare.includedKm > 0 && fare.extraKmRate > 0
+    ? ` | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km` : '';
+  try {
+    await waPost(passenger.mobile, 'booking_confirmation', [
+      passenger.name,
+      bookingId,
+      trip.from,
+      trip.to || 'Local',
+      fmtPickup(trip.date, trip.time),
+      `Driver: ${d.name}, +91${String(d.phone || '').replace(/\D/g, '').replace(/^91/, '')}${d.vehicleNumber ? `, Vehicle: ${d.vehicleNumber}` : ''}`,
+      `${payLine}${extraKm}`,
+    ]);
+    return true;
+  } catch (err) {
+    console.error('WhatsApp user driver-assigned send failed:', err.response?.data || err.message);
     return false;
   }
 };
@@ -532,12 +556,13 @@ export const sendStatusUpdate = async (booking) => {
 // Trip details to the driver the admin entered (only when a driver email was given).
 export const sendDriverAssignment = async (booking) => {
   const d = driverOf(booking);
-  const result = { emailSent: false, whatsappSent: false };
+  const result = { emailSent: false, whatsappSent: false, userWhatsappSent: false };
   if (emailReady() && d?.email) {
     const { subject, html } = driverTripHtml(booking, await limitsOf(booking));
     result.emailSent = await sendMail({ to: d.email, name: d.name, subject, html });
   }
   result.whatsappSent = await sendDriverWhatsApp(booking);
+  result.userWhatsappSent = await sendUserDriverAssignedWhatsApp(booking);
   return result;
 };
 
