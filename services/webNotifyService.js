@@ -405,18 +405,16 @@ const sendWhatsApp = async (mobile, booking) => {
   const extraKmLine = fare.includedKm > 0 && fare.extraKmRate > 0
     ? `${paymentLine} | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km`
     : paymentLine;
+  // booking_confirmation template: {{1}}=name {{2}}=bookingId {{3}}=from {{4}}=to {{5}}=datetime {{6}}=cab {{7}}=payment
   try {
-    await waPost(mobile, process.env.WHATSAPP_TEMPLATE_NAME, [
+    await waPost(mobile, 'booking_confirmation', [
       passenger.name,
       bookingId,
-      tripType,
       trip.from,
       trip.to || 'Local',
       fmtPickup(trip.date, trip.time),
       [vehicle.name, vehicle.model].filter(Boolean).join(' '),
-      `Rs.${fare.total}`,
       extraKmLine,
-      passenger.pickupAddress || trip.from,
     ]);
     return true;
   } catch (err) {
@@ -428,24 +426,21 @@ const sendWhatsApp = async (mobile, booking) => {
 const sendOwnerWhatsApp = async (booking) => {
   if (!waReady() || !process.env.WHATSAPP_OWNER_PHONE) return false;
   const { trip, vehicle, fare, bookingId, passenger } = booking;
-  const tripType = TRIP_LABEL[trip.tripType] || trip.tripType;
   const cash = fare.paymentOption === 'cash';
   const paymentLine = cash ? `Pay Rs.${fare.total} to Driver` : `Paid Rs.${fare.paidNow || fare.total} Online`;
   const extraKmLine = fare.includedKm > 0 && fare.extraKmRate > 0
     ? `${paymentLine} | Incl. ${fare.includedKm}km, extra Rs.${fare.extraKmRate}/km`
     : paymentLine;
+  // booking_confirmation template: {{1}}=name {{2}}=bookingId {{3}}=from {{4}}=to {{5}}=datetime {{6}}=cab {{7}}=payment
   try {
-    await waPost(process.env.WHATSAPP_OWNER_PHONE, process.env.WHATSAPP_TEMPLATE_NAME, [
-      `OWNER ALERT - ${passenger.name} (${passenger.mobile})`,
+    await waPost(process.env.WHATSAPP_OWNER_PHONE, 'booking_confirmation', [
+      `${passenger.name} (${passenger.mobile})`,
       bookingId,
-      tripType,
       trip.from,
       trip.to || 'Local',
       fmtPickup(trip.date, trip.time),
       [vehicle.name, vehicle.model].filter(Boolean).join(' '),
-      `Rs.${fare.total}`,
       extraKmLine,
-      passenger.pickupAddress || trip.from,
     ]);
     return true;
   } catch (err) {
