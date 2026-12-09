@@ -13,6 +13,7 @@ import { calculateWebFare, splitPayment, TRIP_TYPES, AIRPORT_DIRS } from '../ser
 import { sendBookingConfirmation } from '../services/webNotifyService.js';
 import { applyCoupon, listPublicCoupons, normalizeCode } from '../services/webCouponService.js';
 import WebCoupon from '../models/WebCoupon.js';
+import GoogleReview from '../models/GoogleReview.js';
 import { getPresignedUrl } from '../services/r2Service.js';
 import { createTtlCache } from '../services/ttlCache.js';
 import { publicReadCache } from '../services/webCache.js';
@@ -684,10 +685,69 @@ export const createDirectPaymentOrder = async (req, res) => {
   }
 };
 
-// GET /api/google-reviews - fetch real Google reviews from Google My Business (Places API)
+// GET /api/google-reviews - real Google reviews of the business (Google Places API)
+// Places returns at most 5 reviews per request. Asking in a few languages makes Google return
+// different reviews, so each refresh merges them into GoogleReview (kept up to 30 days, per Google's terms).
 let reviewsCache = null;
 let reviewsCacheAt = 0;
 const REVIEWS_CACHE_MS = 6 * 60 * 60 * 1000; // 6 hours
+const REVIEW_LANGS = ['en', 'hi', 'fr', 'he']; // each of these returned reviews the others did not
+const MAX_REVIEWS = 100;
+
+const relativeTime = (date) => {
+  if (!date) return '';
+  const days = Math.floor((Date.now() - new Date(date).getTime()) / 86400000);
+  if (days < 1) return 'today';
+  if (days < 7) return days === 1 ? 'yesterday' : `${days} days ago`;
+  if (days < 30) return `${Math.floor(days / 7)} week${days < 14 ? '' : 's'} ago`;
+  if (days < 365) return `${Math.floor(days / 30)} month${days < 60 ? '' : 's'} ago`;
+  return `${Math.floor(days / 365)} year${days < 730 ? '' : 's'} ago`;
+};
+
+const refreshGoogleReviews = async (placeId, apiKey) => {
+  const results = await Promise.allSettled(
+    REVIEW_LANGS.map((lang) =>
+      axios({
+        method: 'get',
+        url: `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=${lang}`,
+        headers: { 'X-Goog-Api-Key': apiKey, 'X-Goog-FieldMask': 'rating,userRatingCount,reviews,googleMapsUri' },
+        timeout: 8000,
+      })
+    )
+  );
+  const ok = results.filter((r) => r.status === 'fulfilled').map((r) => r.value.data);
+  if (!ok.length) throw results[0].reason;
+
+  const now = new Date();
+  const ops = [];
+  const seen = new Set();
+  for (const data of ok) {
+    for (const r of data.reviews || []) {
+      if (!r.name || seen.has(r.name)) continue;
+      seen.add(r.name);
+      ops.push({
+        updateOne: {
+          filter: { reviewId: r.name },
+          update: {
+            $set: {
+              rating: r.rating,
+              text: r.originalText?.text || r.text?.text || '',
+              authorName: r.authorAttribution?.displayName || 'Google user',
+              authorUrl: r.authorAttribution?.uri || '',
+              photoUrl: r.authorAttribution?.photoUri || '',
+              reviewUrl: r.googleMapsUri || '',
+              publishTime: r.publishTime ? new Date(r.publishTime) : null,
+              lastSeenAt: now,
+            },
+          },
+          upsert: true,
+        },
+      });
+    }
+  }
+  if (ops.length) await GoogleReview.bulkWrite(ops, { ordered: false });
+  return { rating: ok[0].rating || 0, totalReviews: ok[0].userRatingCount || 0, mapsUrl: ok[0].googleMapsUri || '' };
+};
 
 export const getGoogleReviews = async (req, res) => {
   try {
@@ -699,30 +759,30 @@ export const getGoogleReviews = async (req, res) => {
       return res.json(reviewsCache);
     }
 
-    const response = await axios({
-      method: 'get',
-      url: `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`,
-      headers: {
-        'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': 'rating,userRatingCount,reviews',
-      },
-      timeout: 8000,
-    });
+    let summary = reviewsCache ? { rating: reviewsCache.rating, totalReviews: reviewsCache.totalReviews, mapsUrl: reviewsCache.mapsUrl } : null;
+    try {
+      summary = await refreshGoogleReviews(placeId, apiKey);
+    } catch (err) {
+      // Google unreachable: keep serving what is stored.
+      console.error('getGoogleReviews refresh:', err.response?.data || err.message);
+    }
 
-    const data = response.data;
-    const reviews = (data.reviews || [])
-      .filter((r) => r.rating >= 4)
-      .slice(0, 6)
-      .map((r) => ({
-        name: r.authorAttribution?.displayName || 'Customer',
-        rating: r.rating,
-        text: r.text?.text || '',
-        date: r.relativePublishTimeDescription || '',
-        photoUrl: r.authorAttribution?.photoUri || '',
-      }));
+    const stored = await GoogleReview.find({ rating: { $gte: 4 }, text: { $ne: '' } })
+      .sort({ publishTime: -1 })
+      .limit(MAX_REVIEWS)
+      .lean();
+    const reviews = stored.map((r) => ({
+      name: r.authorName,
+      rating: r.rating,
+      text: r.text,
+      date: relativeTime(r.publishTime),
+      photoUrl: r.photoUrl,
+      authorUrl: r.authorUrl,
+      reviewUrl: r.reviewUrl,
+    }));
 
-    reviewsCache = { reviews, rating: data.rating || 0, totalReviews: data.userRatingCount || 0 };
-    reviewsCacheAt = Date.now();
+    reviewsCache = { reviews, rating: summary?.rating || 0, totalReviews: summary?.totalReviews || 0, mapsUrl: summary?.mapsUrl || '' };
+    reviewsCacheAt = summary ? Date.now() : 0; // retry soon if Google has never answered
     res.json(reviewsCache);
   } catch (err) {
     console.error('getGoogleReviews:', err.response?.data || err.message);
