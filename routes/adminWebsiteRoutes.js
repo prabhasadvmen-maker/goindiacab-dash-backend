@@ -5,6 +5,7 @@ import {
   listCities, createCity, updateCity, deleteCity,
   listRoutes, createRoute, updateRoute, deleteRoute,
   listFareRules, createFareRule, updateFareRule, deleteFareRule, getAirportPricing, saveAirportPricing, previewAirportPricing,
+  getLocalCityPricingAdmin, setLocalCityPricingEnabled, createLocalCityPricing, updateLocalCityPricing, deleteLocalCityPricing, seedLocalCityPricing, listPricingAudit,
   listAddons, createAddon, updateAddon, deleteAddon,
   listFareZones, createFareZone, updateFareZone, deleteFareZone, seedFareZones, previewFareZone,
   getPolicies, savePolicies, getWebMeta, getPaymentSettings, savePaymentSettings,
@@ -35,6 +36,11 @@ router.route('/policies').get(getPolicies).put(savePolicies);
 router.route('/payment-settings').get(getPaymentSettings).put(savePaymentSettings);
 
 // Fare zones: destination surcharges (Char Dham +70% etc.). Reads: Admin + SuperAdmin; writes: SuperAdmin.
+router.route('/local-city-pricing').get(getLocalCityPricingAdmin).post(createLocalCityPricing);
+router.put('/local-city-pricing/settings', setLocalCityPricingEnabled);
+router.post('/local-city-pricing/seed-defaults', seedLocalCityPricing);
+router.route('/local-city-pricing/:id').put(updateLocalCityPricing).delete(deleteLocalCityPricing);
+router.get('/pricing-audit', listPricingAudit);
 router.route('/fare-zones').get(listFareZones).post(createFareZone);
 router.post('/fare-zones/seed-defaults', seedFareZones);
 router.post('/fare-zones/preview', previewFareZone);

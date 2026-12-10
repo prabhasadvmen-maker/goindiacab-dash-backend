@@ -248,7 +248,7 @@ const limitsOf = async (booking) => {
     const rule = await WebFareRule.findOne({ vehicleType: booking.vehicle?.id }).lean();
     if (!rule) return stored;
     const t = booking.trip || {};
-    const calc = calculateWebFare(rule, { distanceKm: t.distanceKm, tripType: t.tripType, packageLabel: t.package, days: t.days, airportDir: t.airportDir, surchargePercent: f.surcharge?.percent || 0 });
+    const calc = calculateWebFare(rule, { distanceKm: t.distanceKm, tripType: t.tripType, packageLabel: t.package, days: t.days, airportDir: t.airportDir, surchargePercent: f.surcharge?.percent || 0, localPercent: f.citySurcharge?.percent || 0 });
     return { includedKm: calc.includedKm, extraKmRate: calc.perKmAfter, includedHours: calc.includedHours, extraHourRate: calc.perHourAfter };
   } catch {
     return stored;

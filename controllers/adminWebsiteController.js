@@ -4,6 +4,9 @@ import WebFareRule from '../models/WebFareRule.js';
 import WebBooking from '../models/WebBooking.js';
 import WebAddon from '../models/WebAddon.js';
 import WebFareZone from '../models/WebFareZone.js';
+import WebLocalCityPricing from '../models/WebLocalCityPricing.js';
+import WebPricingAudit from '../models/WebPricingAudit.js';
+import { DEFAULT_LOCAL_CITIES, MAX_LOCAL_PERCENT } from '../services/webLocalPricingService.js';
 import { DEFAULT_ZONES, ZONE_TRIP_TYPES, cleanKeywords, matchZone } from '../services/webZoneService.js';
 import Setting from '../models/Setting.js';
 import { invalidatePublicCaches } from '../services/webCache.js';
@@ -290,6 +293,154 @@ export const previewAirportPricing = handle(async (req, res) => {
     return { vehicleType: r.vehicleType, name: r.name, ...f };
   });
   res.json({ success: true, data });
+});
+
+// ───────── Pricing audit log ─────────
+const adminOf = (req) => ({
+  id: String(req.superadmin?._id || ''),
+  name: req.superadmin?.name || '',
+  email: req.superadmin?.email || '',
+  role: req.superadmin?.role || '',
+});
+const adminLabel = (req) => req.superadmin?.name || req.superadmin?.email || 'Admin';
+
+/** Records one pricing change. A failed write is logged but never blocks the change itself. */
+const auditPricing = (req, entry) =>
+  WebPricingAudit.create({ ...entry, by: adminOf(req) }).catch((err) => console.error('pricing audit:', err.message));
+
+export const listPricingAudit = handle(async (req, res) => {
+  const filter = req.query.area ? { area: String(req.query.area) } : {};
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+  const data = await WebPricingAudit.find(filter).sort({ createdAt: -1 }).limit(limit).lean();
+  res.json({ success: true, data });
+});
+
+// ───────── Local / Hourly city-wise pricing ─────────
+const LOCAL_AREA = 'local_city_pricing';
+const pctOk = (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= MAX_LOCAL_PERCENT;
+const pct1 = (v) => Math.round(Number(v) * 10) / 10;
+const localSnapshot = (doc) => (doc ? { percent: doc.percent, isActive: doc.isActive, note: doc.note || '' } : null);
+
+// Sample package prices so the dashboard can show "₹2,200 → ₹2,970" for each vehicle.
+const samplePackages = (rules) =>
+  rules.filter((r) => r.packages?.length).map((r) => ({
+    vehicleType: r.vehicleType,
+    name: r.name,
+    packages: r.packages.map((p) => ({ label: p.label, price: p.price, extraKmRate: p.extraKmRate, extraHourRate: p.extraHourRate })),
+  }));
+
+export const getLocalCityPricingAdmin = handle(async (req, res) => {
+  const [setting, items, hourlyCities, rules] = await Promise.all([
+    Setting.findOne().select('webLocalCityPricingEnabled').lean(),
+    WebLocalCityPricing.find().populate('city', 'name state isActive hourlyRental').sort({ createdAt: 1 }).lean(),
+    WebCity.find({ hourlyRental: true }).select('name state isActive').sort({ hourlyOrder: 1, name: 1 }).lean(),
+    WebFareRule.find({ isActive: true }).sort({ sortOrder: 1, perKmOneway: 1 }).lean(),
+  ]);
+  const usage = await WebBooking.aggregate([
+    { $match: { 'fare.citySurcharge.cityId': { $in: items.map((i) => String(i.city?._id || i.city)) } } },
+    { $group: { _id: '$fare.citySurcharge.cityId', bookings: { $sum: 1 }, amount: { $sum: '$fare.citySurcharge.amount' } } },
+  ]);
+  const used = new Map(usage.map((u) => [u._id, u]));
+  const priced = new Set(items.map((i) => String(i.city?._id || i.city)));
+  res.json({
+    success: true,
+    enabled: setting?.webLocalCityPricingEnabled !== false,
+    data: items.map((i) => {
+      const c = i.city && typeof i.city === 'object' ? i.city : null;
+      const id = String(c?._id || i.city);
+      return {
+        _id: i._id,
+        cityId: id,
+        cityName: c?.name || '(deleted city)',
+        state: c?.state || '',
+        // A pricing row only works while its city is active and offered for Hourly Rentals.
+        cityLive: !!(c && c.isActive !== false && c.hourlyRental),
+        percent: i.percent,
+        isActive: i.isActive,
+        note: i.note || '',
+        updatedAt: i.updatedAt,
+        updatedBy: i.updatedBy || '',
+        usage: { bookings: used.get(id)?.bookings || 0, amount: used.get(id)?.amount || 0 },
+      };
+    }),
+    availableCities: hourlyCities.filter((c) => !priced.has(String(c._id))).map((c) => ({ _id: c._id, name: c.name, state: c.state || '', isActive: c.isActive !== false })),
+    vehicles: samplePackages(rules),
+    meta: { maxPercent: MAX_LOCAL_PERCENT, defaults: DEFAULT_LOCAL_CITIES },
+  });
+});
+
+export const setLocalCityPricingEnabled = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== 'boolean') return res.status(400).json({ success: false, message: 'enabled must be true or false' });
+  const before = await Setting.findOne().select('webLocalCityPricingEnabled').lean();
+  await Setting.findOneAndUpdate({}, { $set: { webLocalCityPricingEnabled: enabled } }, { upsert: true, setDefaultsOnInsert: true });
+  auditPricing(req, { area: LOCAL_AREA, action: enabled ? 'enable' : 'disable', label: 'All cities', before: { enabled: before?.webLocalCityPricingEnabled !== false }, after: { enabled } });
+  res.json({ success: true, enabled });
+});
+
+export const createLocalCityPricing = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const { cityId, percent, isActive = true, note = '' } = req.body || {};
+  if (!pctOk(percent)) return res.status(400).json({ success: false, message: `Percentage must be from 0 to ${MAX_LOCAL_PERCENT}` });
+  const city = cityId && /^[a-f0-9]{24}$/i.test(String(cityId)) ? await WebCity.findById(cityId).lean() : null;
+  if (!city) return res.status(400).json({ success: false, message: 'Choose a city from the list' });
+  if (!city.hourlyRental) return res.status(400).json({ success: false, message: `${city.name} is not an Hourly Rentals city. Turn on Hourly Rentals for it in Cities first.` });
+  if (await WebLocalCityPricing.exists({ city: city._id })) return res.status(409).json({ success: false, message: `${city.name} already has city pricing` });
+  const doc = await WebLocalCityPricing.create({ city: city._id, percent: pct1(percent), isActive: !!isActive, note: String(note).slice(0, 200), updatedBy: adminLabel(req) });
+  auditPricing(req, { area: LOCAL_AREA, action: 'create', entityId: String(city._id), label: city.name, after: localSnapshot(doc) });
+  res.status(201).json({ success: true, data: doc });
+});
+
+export const updateLocalCityPricing = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const doc = await WebLocalCityPricing.findById(req.params.id).populate('city', 'name');
+  if (!doc) return res.status(404).json({ success: false, message: 'City pricing not found' });
+  const { percent, isActive, note } = req.body || {};
+  if (percent !== undefined && !pctOk(percent)) return res.status(400).json({ success: false, message: `Percentage must be from 0 to ${MAX_LOCAL_PERCENT}` });
+  const before = localSnapshot(doc);
+  if (percent !== undefined) doc.percent = pct1(percent);
+  if (isActive !== undefined) doc.isActive = !!isActive;
+  if (note !== undefined) doc.note = String(note).slice(0, 200);
+  doc.updatedBy = adminLabel(req);
+  await doc.save();
+  const after = localSnapshot(doc);
+  if (JSON.stringify(before) !== JSON.stringify(after)) {
+    auditPricing(req, { area: LOCAL_AREA, action: 'update', entityId: String(doc.city?._id || doc.city), label: doc.city?.name || '', before, after });
+  }
+  res.json({ success: true, data: doc });
+});
+
+export const deleteLocalCityPricing = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const doc = await WebLocalCityPricing.findById(req.params.id).populate('city', 'name');
+  if (!doc) return res.status(404).json({ success: false, message: 'City pricing not found' });
+  await doc.deleteOne();
+  auditPricing(req, { area: LOCAL_AREA, action: 'delete', entityId: String(doc.city?._id || doc.city), label: doc.city?.name || '', before: localSnapshot(doc) });
+  res.json({ success: true, message: 'City pricing removed' });
+});
+
+// Adds the brief's cities (Udaipur, Jodhpur, Jaisalmer, Amritsar, Lucknow at 35%) that are missing; never changes existing ones.
+const seedLocalCities = async (req) => {
+  const added = [];
+  const skipped = [];
+  for (const d of DEFAULT_LOCAL_CITIES) {
+    const city = await WebCity.findOne({ name: d.name }).collation({ locale: 'en', strength: 2 }).lean();
+    if (!city || !city.hourlyRental) { skipped.push(d.name); continue; }
+    if (await WebLocalCityPricing.exists({ city: city._id })) continue;
+    const doc = await WebLocalCityPricing.create({ city: city._id, percent: d.percent, isActive: true, updatedBy: req ? adminLabel(req) : 'system' });
+    if (req) auditPricing(req, { area: LOCAL_AREA, action: 'seed', entityId: String(city._id), label: city.name, after: localSnapshot(doc) });
+    added.push(city.name);
+  }
+  return { added, skipped };
+};
+
+export const seedLocalCityPricing = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const { added, skipped } = await seedLocalCities(req);
+  const parts = [added.length ? `Added ${added.join(', ')}` : 'All default cities already have pricing'];
+  if (skipped.length) parts.push(`${skipped.join(', ')} not found as Hourly Rentals cities`);
+  res.json({ success: true, message: parts.join('. '), data: { added, skipped } });
 });
 
 // ───────── Inclusions / exclusions (policies) ─────────

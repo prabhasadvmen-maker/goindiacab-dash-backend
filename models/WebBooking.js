@@ -67,6 +67,19 @@ const webBookingSchema = new mongoose.Schema(
         ),
         default: undefined,
       },
+      // Local / Hourly city-wise % (e.g. Udaipur +35%), already included in baseFare and the extra rates.
+      citySurcharge: {
+        type: new mongoose.Schema(
+          {
+            cityId: { type: String, default: '' },
+            cityName: { type: String, default: '' },
+            percent: { type: Number, default: 0 },
+            amount: { type: Number, default: 0 }, // ₹ added to the package price (before GST)
+          },
+          { _id: false }
+        ),
+        default: undefined,
+      },
     },
     // Airport trips: how the fare was worked out (kept even if the vehicle's rates change later).
     airportPricing: {

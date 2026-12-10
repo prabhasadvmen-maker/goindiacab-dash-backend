@@ -11,6 +11,7 @@ import { resolveDistance } from '../services/webDistanceService.js';
 import { getAutoCompleteSuggestions, reverseGeocode } from '../services/mapsService.js';
 import { calculateWebFare, splitPayment, TRIP_TYPES, AIRPORT_DIRS } from '../services/webFareService.js';
 import { findZoneForTrip, getActiveZones, publicZone } from '../services/webZoneService.js';
+import { findLocalCityForTrip } from '../services/webLocalPricingService.js';
 import { sendBookingConfirmation } from '../services/webNotifyService.js';
 import { applyCoupon, listPublicCoupons, normalizeCode } from '../services/webCouponService.js';
 import WebCoupon from '../models/WebCoupon.js';
@@ -295,9 +296,16 @@ const computeForRequest = async ({ vehicleType, distanceKm, tripType, package: p
   airportDir = normalizeAirportDir(tripType, airportDir);
   const rule = await WebFareRule.findOne({ vehicleType: String(vehicleType || '').toLowerCase(), isActive: true });
   if (!rule) throw Object.assign(new Error('Vehicle type not available'), { code: 'VEHICLE_NOT_FOUND' });
-  const zone = await findZoneForTrip({ from, to, stop, tripType, vehicleType: rule.vehicleType });
-  const fare = calculateWebFare(rule, { distanceKm, tripType, packageLabel: pkg, days, airportDir, surchargePercent: zone?.percent || 0 });
-  return { rule, fare, zone };
+  // Hourly rentals: the pickup city's % (e.g. Udaipur +35%). Other trip types: a destination fare zone.
+  const [zone, city] = await Promise.all([
+    findZoneForTrip({ from, to, stop, tripType, vehicleType: rule.vehicleType }),
+    findLocalCityForTrip({ tripType, from }),
+  ]);
+  const fare = calculateWebFare(rule, {
+    distanceKm, tripType, packageLabel: pkg, days, airportDir,
+    surchargePercent: zone?.percent || 0, localPercent: city?.percent || 0,
+  });
+  return { rule, fare, zone, city };
 };
 
 // Places of the trip, as plain strings (query or body).
@@ -308,7 +316,7 @@ const tripPlaces = (src = {}) => ({
 });
 
 // Public fare response: the surcharge is part of the rate, so only the totals are sent.
-const publicFare = ({ surcharge, ...fare }) => fare;
+const publicFare = ({ surcharge, citySurcharge, ...fare }) => fare;
 
 // POST /api/fare/calculate
 export const calculateFareApi = async (req, res) => {
@@ -502,6 +510,10 @@ export const createBooking = async (req, res) => {
         // Fare zone that priced this booking (kept even if the zone is later edited or deleted).
         surcharge: computed.zone
           ? { zoneCode: computed.zone.zone.code, zoneName: computed.zone.zone.name, percent: f.surcharge.percent, amount: f.surcharge.amount, matchedPlace: computed.zone.matchedPlace }
+          : undefined,
+        // Hourly rental city % that priced this booking (kept even if the admin changes it later).
+        citySurcharge: computed.city && f.citySurcharge?.percent > 0
+          ? { cityId: computed.city.cityId, cityName: computed.city.cityName, percent: f.citySurcharge.percent, amount: f.citySurcharge.amount }
           : undefined,
       },
       // Airport trips: the slab and rates that priced this booking.

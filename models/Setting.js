@@ -63,6 +63,11 @@ const settingSchema = new mongoose.Schema({
     min: 1,
     max: 20,
   },
+  // Local / Hourly city-wise pricing (models/WebLocalCityPricing.js): master on/off switch.
+  webLocalCityPricingEnabled: {
+    type: Boolean,
+    default: true,
+  },
 }, { timestamps: true });
 
 const Setting = mongoose.model('Setting', settingSchema);

@@ -46,12 +46,17 @@ export const airportSlab = (s, dist) => {
 
 // surchargePercent: fare-zone surcharge (services/webZoneService.js). It raises every per-km rate of the trip
 // (base km and the rate beyond the included km); driver allowance, airport fees and hourly packages are unchanged.
-export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packageLabel = '', days = 1, airportDir = '', surchargePercent = 0 }) => {
+// localPercent: Local / Hourly city-wise pricing (services/webLocalPricingService.js). Hourly rentals only: it raises
+// the package price and the extra-km / extra-hour rates; every other trip type ignores it.
+export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packageLabel = '', days = 1, airportDir = '', surchargePercent = 0, localPercent = 0 }) => {
   const dist = Math.max(0, Number(distanceKm) || 0);
   const nDays = Math.max(1, Math.floor(Number(days) || 1));
   // Hourly rentals are fixed city packages: never surcharged.
   const pct = tripType === 'local' ? 0 : Math.min(500, Math.max(0, Number(surchargePercent) || 0));
   const m = 1 + pct / 100;
+  const cityPct = tripType === 'local' ? Math.min(200, Math.max(0, Number(localPercent) || 0)) : 0;
+  const cm = 1 + cityPct / 100;
+  let cityAmount = 0;
   let baseKmFare = 0; // km charge before the surcharge, to report how much the zone added
 
   let baseFare = 0;
@@ -67,13 +72,15 @@ export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packag
   if (tripType === 'local') {
     const pkg = rule.packages.find((p) => p.label === packageLabel) || rule.packages[0];
     if (!pkg) throw new Error('No local package configured for this vehicle');
-    baseFare = pkg.price;
+    // City % on the package price and on the rates beyond the package (applied once, from the stored rates).
+    baseFare = Math.round(Number(pkg.price) * cm);
+    cityAmount = baseFare - Math.round(Number(pkg.price));
     includedKm = pkg.km;
     includedHours = Number(pkg.hours) || 0;
-    perHourAfter = Number(pkg.extraHourRate) || 0;
-    perKmAfter = pkg.extraKmRate;
+    perHourAfter = (Number(pkg.extraHourRate) || 0) * cm;
+    perKmAfter = (Number(pkg.extraKmRate) || 0) * cm;
     billableKm = Math.max(dist, pkg.km);
-    extraKmFare = Math.max(0, dist - pkg.km) * pkg.extraKmRate;
+    extraKmFare = Math.max(0, dist - pkg.km) * perKmAfter;
   } else if (tripType === 'roundtrip') {
     // Included km = the daily minimum (minKmPerDay x days) or the km the trip actually covers (there and back),
     // whichever is more. Delhi -> Agra -> Delhi in one day is 454 km, so 454 km is included, not 250.
@@ -148,6 +155,7 @@ export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packag
     includedHours: round(includedHours),
     perHourAfter: round(perHourAfter),
     surcharge: { percent: pct, amount: surchargeAmount },
+    citySurcharge: { percent: cityPct, amount: cityAmount },
     ...(airport ? { airport } : {}),
   };
 };
