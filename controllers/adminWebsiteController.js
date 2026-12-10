@@ -3,10 +3,12 @@ import WebRoute from '../models/WebRoute.js';
 import WebFareRule from '../models/WebFareRule.js';
 import WebBooking from '../models/WebBooking.js';
 import WebAddon from '../models/WebAddon.js';
+import WebFareZone from '../models/WebFareZone.js';
+import { DEFAULT_ZONES, ZONE_TRIP_TYPES, cleanKeywords, matchZone } from '../services/webZoneService.js';
 import Setting from '../models/Setting.js';
 import { invalidatePublicCaches } from '../services/webCache.js';
 import { getTripTypeMeta } from '../services/webMeta.js';
-import { TRIP_TYPES } from '../services/webFareService.js';
+import { TRIP_TYPES, calculateWebFare } from '../services/webFareService.js';
 import { uploadBase64ToR2, getPresignedUrl } from '../services/r2Service.js';
 import { sendStatusUpdate, sendDriverAssignment } from '../services/webNotifyService.js';
 
@@ -272,6 +274,137 @@ export const deleteAddon = handle(async (req, res) => {
   res.json({ success: true, message: 'Add-on deleted' });
 });
 
+// ───────── Fare zones (destination surcharges, e.g. Char Dham +70%) ─────────
+const ZONE_FIELDS = ['code', 'name', 'group', 'keywords', 'surchargePercent', 'tripTypes', 'vehicleTypes', 'note', 'sortOrder', 'isActive'];
+const zoneError = (message) => Object.assign(new Error(message), { name: 'ValidationError' });
+
+// Validates and cleans an admin's zone input. `partial` = an update that may send only some fields.
+const cleanZone = async (body, { partial = false, id = null } = {}) => {
+  const out = pick(body || {}, ZONE_FIELDS);
+  if (out.code !== undefined || !partial) {
+    out.code = String(out.code || out.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    if (!out.code) throw zoneError('Zone code is required');
+  }
+  if (out.name !== undefined || !partial) {
+    out.name = String(out.name || '').trim().slice(0, 80);
+    if (!out.name) throw zoneError('Zone name is required');
+  }
+  if (out.group !== undefined) out.group = String(out.group).trim().slice(0, 40);
+  if (out.note !== undefined) out.note = String(out.note).trim().slice(0, 300);
+  if (out.keywords !== undefined || !partial) {
+    out.keywords = cleanKeywords(out.keywords);
+    if (out.keywords.length === 0) throw zoneError('Add at least one place keyword (e.g. kedarnath)');
+  }
+  if (out.surchargePercent !== undefined || !partial) {
+    const pct = Number(out.surchargePercent);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 500) throw zoneError('Surcharge must be between 0% and 500%');
+    out.surchargePercent = Math.round(pct * 10) / 10;
+  }
+  if (out.tripTypes !== undefined) {
+    const list = [...new Set((Array.isArray(out.tripTypes) ? out.tripTypes : []).map(String))];
+    if (list.some((t) => !ZONE_TRIP_TYPES.includes(t))) throw zoneError(`Trip types must be ${ZONE_TRIP_TYPES.join(', ')}`);
+    out.tripTypes = list.length === ZONE_TRIP_TYPES.length ? [] : list; // all = no restriction
+  }
+  if (out.vehicleTypes !== undefined) {
+    const list = [...new Set((Array.isArray(out.vehicleTypes) ? out.vehicleTypes : []).map((v) => String(v).toLowerCase().trim()).filter(Boolean))];
+    if (list.length) {
+      const known = await WebFareRule.find({ vehicleType: { $in: list } }).distinct('vehicleType');
+      const unknown = list.filter((v) => !known.includes(v));
+      if (unknown.length) throw zoneError(`Unknown vehicle type: ${unknown.join(', ')}`);
+    }
+    out.vehicleTypes = list;
+  }
+  if (out.sortOrder !== undefined) out.sortOrder = Math.max(0, Math.floor(Number(out.sortOrder) || 0));
+  if (out.isActive !== undefined) out.isActive = Boolean(out.isActive);
+
+  // A keyword may belong to one zone only, otherwise the same place would be priced by two rules.
+  if (out.keywords?.length) {
+    const others = await WebFareZone.find(id ? { _id: { $ne: id } } : {}).lean();
+    for (const k of out.keywords) {
+      const clash = others.find((z) => (z.keywords || []).includes(k));
+      if (clash) throw zoneError(`"${k}" is already a keyword of ${clash.name}`);
+    }
+  }
+  return out;
+};
+
+export const listFareZones = handle(async (req, res) => {
+  const data = await WebFareZone.find().sort({ sortOrder: 1, createdAt: 1 }).lean();
+  // Bookings priced by each zone, so admins can see a rule is being used before changing it.
+  const usage = await WebBooking.aggregate([
+    { $match: { 'fare.surcharge.zoneCode': { $in: data.map((z) => z.code) } } },
+    { $group: { _id: '$fare.surcharge.zoneCode', bookings: { $sum: 1 }, amount: { $sum: '$fare.surcharge.amount' } } },
+  ]);
+  const byCode = Object.fromEntries(usage.map((u) => [u._id, { bookings: u.bookings, amount: u.amount }]));
+  res.json({
+    success: true,
+    data: data.map((z) => ({ ...z, usage: byCode[z.code] || { bookings: 0, amount: 0 } })),
+    meta: { tripTypes: ZONE_TRIP_TYPES, defaults: DEFAULT_ZONES.map((z) => z.code) },
+  });
+});
+
+export const createFareZone = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const data = await WebFareZone.create(await cleanZone(req.body));
+  res.status(201).json({ success: true, data });
+});
+
+export const updateFareZone = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const update = await cleanZone(req.body, { partial: true, id: req.params.id });
+  delete update.code; // the code is the zone's stable id (stored on bookings)
+  const data = await WebFareZone.findByIdAndUpdate(req.params.id, update, { returnDocument: 'after', runValidators: true });
+  if (!data) return res.status(404).json({ success: false, message: 'Fare zone not found' });
+  res.json({ success: true, data });
+});
+
+export const deleteFareZone = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const data = await WebFareZone.findByIdAndDelete(req.params.id);
+  if (!data) return res.status(404).json({ success: false, message: 'Fare zone not found' });
+  res.json({ success: true, message: 'Fare zone deleted. Existing bookings keep their price.' });
+});
+
+// Adds any of the four Char Dham zones that do not exist yet (never overwrites an admin's edits).
+const seedDefaultZones = async () => {
+  let added = 0;
+  for (const z of DEFAULT_ZONES) {
+    if (!(await WebFareZone.exists({ code: z.code }))) { await WebFareZone.create(z); added++; }
+  }
+  return added;
+};
+
+export const seedFareZones = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const added = await seedDefaultZones();
+  res.json({ success: true, message: added ? `Added ${added} Char Dham zone${added > 1 ? 's' : ''}` : 'All Char Dham zones already exist', data: { added } });
+});
+
+// POST /fare-zones/preview { from, to, stop, tripType, distanceKm } - which zone applies and each vehicle's fare,
+// so an admin can check a rule before customers see it. Uses the saved zones, including hidden ones if asked.
+export const previewFareZone = handle(async (req, res) => {
+  const { from = '', to = '', stop = '', tripType = 'oneway', distanceKm = 0, days = 1, includeHidden = false } = req.body || {};
+  const zones = await WebFareZone.find(includeHidden ? {} : { isActive: true }).lean();
+  const rules = await WebFareRule.find({ isActive: true }).sort({ sortOrder: 1, perKmOneway: 1 }).lean();
+  const dist = Math.min(6000, Math.max(0, Number(distanceKm) || 0));
+  const vehicles = rules.map((rule) => {
+    const hit = matchZone(zones.map((z) => ({ ...z, isActive: true })), { from, to, stop, tripType, vehicleType: rule.vehicleType });
+    const opts = { distanceKm: dist, tripType, days, airportDir: tripType === 'airport' ? 'to' : '' };
+    let normal = null;
+    let zoned = null;
+    try {
+      normal = calculateWebFare(rule, opts);
+      zoned = calculateWebFare(rule, { ...opts, surchargePercent: hit?.percent || 0 });
+    } catch { /* e.g. no package for this vehicle */ }
+    return {
+      vehicleType: rule.vehicleType, name: rule.name,
+      zone: hit ? { code: hit.zone.code, name: hit.zone.name, percent: hit.percent, matchedPlace: hit.matchedPlace, matchedKeyword: hit.matchedKeyword } : null,
+      normalTotal: normal?.total ?? null, total: zoned?.total ?? null, perKm: zoned?.perKmAfter ?? null,
+    };
+  });
+  res.json({ success: true, data: { vehicles } });
+});
+
 // ───────── Bookings ─────────
 export const listWebBookings = handle(async (req, res) => {
   const { status, payment, search, page = 1, limit = 15, dateField = 'trip', from, to } = req.query;
@@ -422,5 +555,6 @@ export const seedWebsiteDefaults = handle(async (req, res) => {
   for (const rule of DEFAULT_RULES) {
     if (!(await WebFareRule.findOne({ vehicleType: rule.vehicleType }))) { await WebFareRule.create(rule); rules++; }
   }
-  res.json({ success: true, message: `Added ${cities} cities and ${rules} fare rules`, data: { cities, rules } });
+  const zones = await seedDefaultZones();
+  res.json({ success: true, message: `Added ${cities} cities, ${rules} fare rules and ${zones} fare zones`, data: { cities, rules, zones } });
 });

@@ -6,6 +6,7 @@ import {
   listRoutes, createRoute, updateRoute, deleteRoute,
   listFareRules, createFareRule, updateFareRule, deleteFareRule,
   listAddons, createAddon, updateAddon, deleteAddon,
+  listFareZones, createFareZone, updateFareZone, deleteFareZone, seedFareZones, previewFareZone,
   getPolicies, savePolicies, getWebMeta, getPaymentSettings, savePaymentSettings,
   listWebBookings, getWebBooking, updateWebBookingStatus,
   getWebsiteStats, seedWebsiteDefaults,
@@ -30,6 +31,12 @@ router.route('/fare-rules/:id').put(updateFareRule).delete(deleteFareRule);
 router.get('/meta', getWebMeta);
 router.route('/policies').get(getPolicies).put(savePolicies);
 router.route('/payment-settings').get(getPaymentSettings).put(savePaymentSettings);
+
+// Fare zones: destination surcharges (Char Dham +70% etc.). Reads: Admin + SuperAdmin; writes: SuperAdmin.
+router.route('/fare-zones').get(listFareZones).post(createFareZone);
+router.post('/fare-zones/seed-defaults', seedFareZones);
+router.post('/fare-zones/preview', previewFareZone);
+router.route('/fare-zones/:id').put(updateFareZone).delete(deleteFareZone);
 
 router.route('/addons').get(listAddons).post(createAddon);
 router.route('/addons/:id').put(updateAddon).delete(deleteAddon);

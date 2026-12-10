@@ -53,6 +53,20 @@ const webBookingSchema = new mongoose.Schema(
       paymentOption: { type: String, enum: ['full', 'part', 'cash'], default: 'part' }, // cash = the whole fare is paid to the driver
       paidNow: { type: Number, default: 0 }, // amount payable now
       payLater: { type: Number, default: 0 },
+      // Fare zone surcharge (e.g. Char Dham +70%), already included in baseFare and extraKmRate.
+      surcharge: {
+        type: new mongoose.Schema(
+          {
+            zoneCode: { type: String, default: '' },
+            zoneName: { type: String, default: '' },
+            percent: { type: Number, default: 0 },
+            amount: { type: Number, default: 0 }, // ₹ added to the base fare by the zone (before GST)
+            matchedPlace: { type: String, default: '' }, // the pickup / drop / stop that matched
+          },
+          { _id: false }
+        ),
+        default: undefined,
+      },
     },
     payment: {
       status: { type: String, enum: ['pending', 'paid', 'failed'], default: 'pending' },

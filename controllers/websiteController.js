@@ -10,6 +10,7 @@ import Setting from '../models/Setting.js';
 import { resolveDistance } from '../services/webDistanceService.js';
 import { getAutoCompleteSuggestions, reverseGeocode } from '../services/mapsService.js';
 import { calculateWebFare, splitPayment, TRIP_TYPES, AIRPORT_DIRS } from '../services/webFareService.js';
+import { findZoneForTrip, getActiveZones, publicZone } from '../services/webZoneService.js';
 import { sendBookingConfirmation } from '../services/webNotifyService.js';
 import { applyCoupon, listPublicCoupons, normalizeCode } from '../services/webCouponService.js';
 import WebCoupon from '../models/WebCoupon.js';
@@ -230,12 +231,13 @@ export const getDistance = async (req, res) => {
 export const getWebConfig = async (req, res) => {
   try {
     res.json(await publicReadCache.wrap('web-config', async () => {
-      const [cities, rules, setting, addons, hourlyCities] = await Promise.all([
+      const [cities, rules, setting, addons, hourlyCities, zones] = await Promise.all([
         WebCity.find({ isActive: true, isPopular: true }).sort({ name: 1 }).limit(24).lean(),
         WebFareRule.find({ isActive: true }).lean(),
         Setting.findOne().lean(),
         WebAddon.find({ isActive: true }).sort({ sortOrder: 1, createdAt: 1 }).lean(),
         WebCity.find({ isActive: true, hourlyRental: true }).sort({ hourlyOrder: 1, name: 1 }).lean(),
+        getActiveZones().catch(() => []),
       ]);
 
       const pkgs = new Map();
@@ -251,6 +253,8 @@ export const getWebConfig = async (req, res) => {
         partPaymentPercent: setting?.webPartPaymentPercent ?? 15,
         cashToDriverEnabled: setting?.webCashToDriverEnabled !== false,
         addons: addons.map((a) => ({ code: a.code, title: a.title, price: a.price, unit: a.unit, badge: a.badge || '', tripTypes: a.tripTypes || [] })),
+        // Destination surcharges (e.g. Char Dham +70%), so the website's pages show the same rates as the search.
+        fareZones: zones.map(publicZone),
       };
     }));
   } catch (err) {
@@ -283,14 +287,27 @@ const normalizeAirportDir = (tripType, dir) => {
   return d;
 };
 
-const computeForRequest = async ({ vehicleType, distanceKm, tripType, package: pkg, days, airportDir }) => {
+// from / to / stop are the places the customer searched: they decide the fare zone (e.g. Char Dham +70%).
+// The zone is always looked up here on the server; a client can never choose or skip it.
+const computeForRequest = async ({ vehicleType, distanceKm, tripType, package: pkg, days, airportDir, from = '', to = '', stop = '' }) => {
   if (!TRIP_TYPES.includes(tripType)) throw Object.assign(new Error('Invalid tripType'), { code: 'VALIDATION_ERROR' });
   airportDir = normalizeAirportDir(tripType, airportDir);
   const rule = await WebFareRule.findOne({ vehicleType: String(vehicleType || '').toLowerCase(), isActive: true });
   if (!rule) throw Object.assign(new Error('Vehicle type not available'), { code: 'VEHICLE_NOT_FOUND' });
-  const fare = calculateWebFare(rule, { distanceKm, tripType, packageLabel: pkg, days, airportDir });
-  return { rule, fare };
+  const zone = await findZoneForTrip({ from, to, stop, tripType, vehicleType: rule.vehicleType });
+  const fare = calculateWebFare(rule, { distanceKm, tripType, packageLabel: pkg, days, airportDir, surchargePercent: zone?.percent || 0 });
+  return { rule, fare, zone };
 };
+
+// Places of the trip, as plain strings (query or body).
+const tripPlaces = (src = {}) => ({
+  from: String(src.from || '').slice(0, 300),
+  to: String(src.to || '').slice(0, 300),
+  stop: String(src.stop || '').slice(0, 300),
+});
+
+// Public fare response: the surcharge is part of the rate, so only the totals are sent.
+const publicFare = ({ surcharge, ...fare }) => fare;
 
 // POST /api/fare/calculate
 export const calculateFareApi = async (req, res) => {
@@ -300,10 +317,10 @@ export const calculateFareApi = async (req, res) => {
     if (!vehicleType || !Number.isFinite(dist) || dist < 0 || dist > 6000) {
       return fail(res, 400, 'VALIDATION_ERROR', 'vehicleType and a valid distanceKm are required');
     }
-    const { fare } = await computeForRequest({ vehicleType, distanceKm: dist, tripType, package: pkg, days, airportDir });
+    const { fare } = await computeForRequest({ vehicleType, distanceKm: dist, tripType, package: pkg, days, airportDir, ...tripPlaces(req.body) });
     const pct = await getPartPercent();
     res.json({
-      ...fare,
+      ...publicFare(fare),
       paymentOptions: {
         full: { paidNow: fare.total, payLater: 0 },
         part: { percent: pct, ...splitPayment(fare.total, 'part', pct) },
@@ -322,7 +339,7 @@ const cartFare = async (body) => {
   if (!vehicleType || !Number.isFinite(dist) || dist < 0 || dist > 6000) {
     throw Object.assign(new Error('vehicleType and a valid distanceKm are required'), { code: 'VALIDATION_ERROR' });
   }
-  const { fare } = await computeForRequest({ vehicleType, distanceKm: dist, tripType, package: pkg, days, airportDir });
+  const { fare } = await computeForRequest({ vehicleType, distanceKm: dist, tripType, package: pkg, days, airportDir, ...tripPlaces(body) });
   return { fare, tripType, vehicleType: String(vehicleType).toLowerCase() };
 };
 
@@ -410,6 +427,7 @@ export const createBooking = async (req, res) => {
     try {
       computed = await computeForRequest({
         vehicleType: vehicle.id, distanceKm, tripType, package: trip.package, days: tripDays, airportDir: trip.airportDir,
+        from: trip.from, to: trip.to || '', stop,
       });
     } catch (err) {
       return fail(res, err.code === 'VEHICLE_NOT_FOUND' ? 404 : 400, err.code || 'FARE_ERROR', err.message);
@@ -480,6 +498,10 @@ export const createBooking = async (req, res) => {
         baseFare: f.baseFare, includedKm: f.includedKm, extraKmRate: f.perKmAfter,
         includedHours: f.includedHours, extraHourRate: f.perHourAfter, extraKmFare: f.extraKmFare, driverAllowance: f.driverAllowance, gst: f.gst,
         addons: addons.items, discount, couponCode, total: payableTotal, paymentOption, paidNow, payLater,
+        // Fare zone that priced this booking (kept even if the zone is later edited or deleted).
+        surcharge: computed.zone
+          ? { zoneCode: computed.zone.zone.code, zoneName: computed.zone.zone.name, percent: f.surcharge.percent, amount: f.surcharge.amount, matchedPlace: computed.zone.matchedPlace }
+          : undefined,
       },
     });
 

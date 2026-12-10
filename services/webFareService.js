@@ -1,13 +1,21 @@
 // Pure fare calculation for the public website. All amounts are whole rupees.
 const round = (n) => Math.round(Number(n) || 0);
+// Per-km rates keep one decimal: a 70% zone surcharge turns ₹11/km into ₹18.7/km.
+const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 
 export const TRIP_TYPES = ['oneway', 'roundtrip', 'local', 'airport'];
 // from = pickup from the airport, to = drop to the airport
 export const AIRPORT_DIRS = ['from', 'to'];
 
-export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packageLabel = '', days = 1, airportDir = '' }) => {
+// surchargePercent: fare-zone surcharge (services/webZoneService.js). It raises every per-km rate of the trip
+// (base km and the rate beyond the included km); driver allowance, airport fees and hourly packages are unchanged.
+export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packageLabel = '', days = 1, airportDir = '', surchargePercent = 0 }) => {
   const dist = Math.max(0, Number(distanceKm) || 0);
   const nDays = Math.max(1, Math.floor(Number(days) || 1));
+  // Hourly rentals are fixed city packages: never surcharged.
+  const pct = tripType === 'local' ? 0 : Math.min(500, Math.max(0, Number(surchargePercent) || 0));
+  const m = 1 + pct / 100;
+  let baseKmFare = 0; // km charge before the surcharge, to report how much the zone added
 
   let baseFare = 0;
   let extraKmFare = 0;
@@ -35,8 +43,9 @@ export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packag
     const travelKm = dist * 2;
     includedKm = Math.max(travelKm, rule.minKmPerDay * nDays);
     billableKm = includedKm;
-    perKmAfter = Number(rule.perKmRoundExtra) > 0 ? rule.perKmRoundExtra : rule.perKmRound;
-    baseFare = includedKm * rule.perKmRound;
+    perKmAfter = (Number(rule.perKmRoundExtra) > 0 ? rule.perKmRoundExtra : rule.perKmRound) * m;
+    baseKmFare = includedKm * rule.perKmRound;
+    baseFare = baseKmFare * m;
     driverAllowance = rule.driverAllowancePerDay * nDays;
   } else if (tripType === 'airport') {
     // Own airport rates when configured, otherwise the one-way rates (so old vehicles keep their price).
@@ -46,17 +55,21 @@ export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packag
     const fee = airportDir === 'from' ? Number(a.pickupFee) || 0 : airportDir === 'to' ? Number(a.dropFee) || 0 : 0;
     includedKm = Math.max(dist, own ? Number(a.minKm) || 0 : rule.minKmOneway);
     billableKm = includedKm;
-    perKmAfter = perKm;
-    baseFare = includedKm * perKm + fee; // the airport fee is part of the base fare
+    perKmAfter = perKm * m;
+    baseKmFare = includedKm * perKm;
+    baseFare = baseKmFare * m + fee; // the airport fee is part of the base fare (never surcharged)
     driverAllowance = own ? Number(a.driverAllowance) || 0 : rule.driverAllowance;
   } else {
     includedKm = Math.max(dist, rule.minKmOneway);
     billableKm = includedKm;
-    perKmAfter = rule.perKmOneway;
-    baseFare = includedKm * rule.perKmOneway;
+    perKmAfter = rule.perKmOneway * m;
+    baseKmFare = includedKm * rule.perKmOneway;
+    baseFare = baseKmFare * m;
     driverAllowance = rule.driverAllowance;
   }
 
+  // The zone's share of the base fare (already included in baseFare; reported for admins and receipts).
+  const surchargeAmount = pct > 0 ? round(baseFare) - round(baseFare - baseKmFare * (m - 1)) : 0;
   baseFare = round(baseFare);
   extraKmFare = round(extraKmFare);
   driverAllowance = round(driverAllowance);
@@ -71,9 +84,10 @@ export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packag
     total,
     billableKm: round(billableKm),
     includedKm: round(includedKm),
-    perKmAfter: round(perKmAfter),
+    perKmAfter: round1(perKmAfter),
     includedHours: round(includedHours),
     perHourAfter: round(perHourAfter),
+    surcharge: { percent: pct, amount: surchargeAmount },
   };
 };
 
