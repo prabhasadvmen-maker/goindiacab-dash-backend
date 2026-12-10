@@ -4,7 +4,7 @@ import { listCoupons, createCoupon, updateCoupon, deleteCoupon } from '../contro
 import {
   listCities, createCity, updateCity, deleteCity,
   listRoutes, createRoute, updateRoute, deleteRoute,
-  listFareRules, createFareRule, updateFareRule, deleteFareRule,
+  listFareRules, createFareRule, updateFareRule, deleteFareRule, getAirportPricing, saveAirportPricing, previewAirportPricing,
   listAddons, createAddon, updateAddon, deleteAddon,
   listFareZones, createFareZone, updateFareZone, deleteFareZone, seedFareZones, previewFareZone,
   getPolicies, savePolicies, getWebMeta, getPaymentSettings, savePaymentSettings,
@@ -26,6 +26,8 @@ router.route('/routes').get(listRoutes).post(createRoute);
 router.route('/routes/:id').put(updateRoute).delete(deleteRoute);
 
 router.route('/fare-rules').get(listFareRules).post(createFareRule);
+router.route('/fare-rules/airport-pricing').get(getAirportPricing).put(saveAirportPricing);
+router.post('/fare-rules/airport-pricing/preview', previewAirportPricing);
 router.route('/fare-rules/:id').put(updateFareRule).delete(deleteFareRule);
 
 router.get('/meta', getWebMeta);

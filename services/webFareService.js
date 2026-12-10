@@ -7,6 +7,43 @@ export const TRIP_TYPES = ['oneway', 'roundtrip', 'local', 'airport'];
 // from = pickup from the airport, to = drop to the airport
 export const AIRPORT_DIRS = ['from', 'to'];
 
+// ─── Airport minimum-fare pricing ─────────────────────────────────────────────────────────────────
+// Set per vehicle in the admin panel (Fleet → Airport Pricing). With a minimum fare set:
+//   distance ≤ minFareKm (10)          → the minimum fare (same for 2, 5 or 10 km)
+//   minFareKm < distance ≤ slabMaxKm   → minimum fare + (distance − minFareKm) × per-km rate
+//   distance > slabMaxKm (250)         → distance × per-km rate (no minimum fare)
+// The per-km rate is the vehicle's one-way (basic) rate, unless the admin set an airport-only rate.
+// slabMaxKm = 0 keeps the minimum-fare formula at every distance. Without a minimum fare the vehicle
+// keeps the older airport pricing (per-km with a minimum billable km).
+export const AIRPORT_DEFAULTS = { minFareKm: 10, slabMaxKm: 250 };
+export const AIRPORT_SLABS = ['minimum', 'minimum_plus_km', 'per_km', 'legacy'];
+
+/** The airport settings of a fare rule, with defaults filled in. */
+export const airportSettings = (rule = {}) => {
+  const a = rule.airport || {};
+  const ownRate = Number(a.perKm) > 0;
+  const minFareKm = Number(a.minFareKm) > 0 ? Number(a.minFareKm) : AIRPORT_DEFAULTS.minFareKm;
+  const slabMaxKm = a.slabMaxKm === undefined || a.slabMaxKm === null || a.slabMaxKm === '' ? AIRPORT_DEFAULTS.slabMaxKm : Math.max(0, Number(a.slabMaxKm) || 0);
+  return {
+    minFare: Math.max(0, Number(a.minFare) || 0),
+    minFareKm,
+    slabMaxKm,
+    perKm: ownRate ? Number(a.perKm) : Number(rule.perKmOneway) || 0,
+    ownRate,
+    driverAllowance: Number(a.driverAllowance) || 0,
+    pickupFee: Number(a.pickupFee) || 0,
+    dropFee: Number(a.dropFee) || 0,
+    minKm: Number(a.minKm) || 0,
+  };
+};
+
+/** Which airport pricing slab a distance falls in. */
+export const airportSlab = (s, dist) => {
+  if (!(s.minFare > 0)) return 'legacy';
+  if (s.slabMaxKm > 0 && dist > s.slabMaxKm) return 'per_km';
+  return dist <= s.minFareKm ? 'minimum' : 'minimum_plus_km';
+};
+
 // surchargePercent: fare-zone surcharge (services/webZoneService.js). It raises every per-km rate of the trip
 // (base km and the rate beyond the included km); driver allowance, airport fees and hourly packages are unchanged.
 export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packageLabel = '', days = 1, airportDir = '', surchargePercent = 0 }) => {
@@ -25,6 +62,7 @@ export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packag
   let perKmAfter = 0;
   let includedHours = 0; // hourly rentals only
   let perHourAfter = 0;
+  let airport; // airport trips: how the fare was worked out (shown on the website and stored on the booking)
 
   if (tripType === 'local') {
     const pkg = rule.packages.find((p) => p.label === packageLabel) || rule.packages[0];
@@ -48,17 +86,39 @@ export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packag
     baseFare = baseKmFare * m;
     driverAllowance = rule.driverAllowancePerDay * nDays;
   } else if (tripType === 'airport') {
-    // Own airport rates when configured, otherwise the one-way rates (so old vehicles keep their price).
-    const a = rule.airport || {};
-    const own = Number(a.perKm) > 0;
-    const perKm = own ? a.perKm : rule.perKmOneway;
-    const fee = airportDir === 'from' ? Number(a.pickupFee) || 0 : airportDir === 'to' ? Number(a.dropFee) || 0 : 0;
-    includedKm = Math.max(dist, own ? Number(a.minKm) || 0 : rule.minKmOneway);
+    const s = airportSettings(rule);
+    const fee = airportDir === 'from' ? s.pickupFee : airportDir === 'to' ? s.dropFee : 0;
+    const slab = airportSlab(s, dist);
+    // The airport fee is part of the base fare; it and the minimum fare are never surcharged (zones raise km rates).
+    if (slab === 'minimum') {
+      includedKm = s.minFareKm;
+      baseFare = s.minFare + fee;
+    } else if (slab === 'minimum_plus_km') {
+      includedKm = dist;
+      baseKmFare = (dist - s.minFareKm) * s.perKm;
+      baseFare = s.minFare + baseKmFare * m + fee;
+    } else if (slab === 'per_km') {
+      includedKm = dist;
+      baseKmFare = dist * s.perKm;
+      baseFare = baseKmFare * m + fee;
+    } else {
+      // No minimum fare set for this vehicle: older pricing (own airport rate with its minimum km, else the one-way rules).
+      includedKm = Math.max(dist, s.ownRate ? s.minKm : Number(rule.minKmOneway) || 0);
+      baseKmFare = includedKm * s.perKm;
+      baseFare = baseKmFare * m + fee;
+    }
     billableKm = includedKm;
-    perKmAfter = perKm * m;
-    baseKmFare = includedKm * perKm;
-    baseFare = baseKmFare * m + fee; // the airport fee is part of the base fare (never surcharged)
-    driverAllowance = own ? Number(a.driverAllowance) || 0 : rule.driverAllowance;
+    perKmAfter = s.perKm * m;
+    // Minimum-fare pricing: only the airport driver allowance (usually 0). Older pricing: as before.
+    driverAllowance = slab !== 'legacy' || s.ownRate ? s.driverAllowance : Number(rule.driverAllowance) || 0;
+    airport = {
+      slab,
+      minFare: s.minFare,
+      minFareKm: s.minFareKm,
+      slabMaxKm: s.slabMaxKm,
+      perKm: round1(s.perKm * m),
+      fee,
+    };
   } else {
     includedKm = Math.max(dist, rule.minKmOneway);
     billableKm = includedKm;
@@ -88,6 +148,7 @@ export const calculateWebFare = (rule, { distanceKm, tripType = 'oneway', packag
     includedHours: round(includedHours),
     perHourAfter: round(perHourAfter),
     surcharge: { percent: pct, amount: surchargeAmount },
+    ...(airport ? { airport } : {}),
   };
 };
 

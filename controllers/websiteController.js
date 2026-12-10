@@ -72,6 +72,7 @@ const publicBooking = (b) => ({
     payLater: b.fare.payLater,
     paymentOption: b.fare.paymentOption,
   },
+  ...(b.airportPricing?.slab ? { airportPricing: b.airportPricing } : {}),
   paymentStatus: b.payment.status,
   bookedAt: b.createdAt,
   // Tracking: the booking ID is the customer's only credential, so only what they need is exposed.
@@ -503,6 +504,8 @@ export const createBooking = async (req, res) => {
           ? { zoneCode: computed.zone.zone.code, zoneName: computed.zone.zone.name, percent: f.surcharge.percent, amount: f.surcharge.amount, matchedPlace: computed.zone.matchedPlace }
           : undefined,
       },
+      // Airport trips: the slab and rates that priced this booking.
+      airportPricing: f.airport || undefined,
     });
 
     if (paymentOption === 'cash') {

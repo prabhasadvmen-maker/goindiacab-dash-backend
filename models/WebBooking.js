@@ -68,6 +68,21 @@ const webBookingSchema = new mongoose.Schema(
         default: undefined,
       },
     },
+    // Airport trips: how the fare was worked out (kept even if the vehicle's rates change later).
+    airportPricing: {
+      type: new mongoose.Schema(
+        {
+          slab: { type: String, default: '' }, // minimum | minimum_plus_km | per_km | legacy
+          minFare: { type: Number, default: 0 },
+          minFareKm: { type: Number, default: 0 },
+          slabMaxKm: { type: Number, default: 0 },
+          perKm: { type: Number, default: 0 },
+          fee: { type: Number, default: 0 },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
     payment: {
       status: { type: String, enum: ['pending', 'paid', 'failed'], default: 'pending' },
       orderId: { type: String, default: '' },

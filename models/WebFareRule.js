@@ -12,11 +12,16 @@ const packageSchema = new mongoose.Schema(
   { _id: false }
 );
 
-// Airport transfer rates. perKm = 0 means "not configured": the one-way rates are used instead.
+// Airport pickup / drop pricing (see services/webFareService.js):
+//   ≤ minFareKm → minFare · up to slabMaxKm → minFare + extra km × rate · above slabMaxKm → km × rate.
+// The rate is the vehicle's one-way (basic) rate unless perKm is set. minFare = 0 keeps the older pricing.
 const airportSchema = new mongoose.Schema(
   {
-    perKm: { type: Number, default: 0, min: 0 },
-    minKm: { type: Number, default: 0, min: 0 }, // minimum billable km
+    minFare: { type: Number, default: 0, min: 0 }, // ₹ fixed fare for the first minFareKm km (0 = not set)
+    minFareKm: { type: Number, default: 10, min: 1, max: 100 }, // km covered by the minimum fare
+    slabMaxKm: { type: Number, default: 250, min: 0, max: 5000 }, // above this, plain km × rate (0 = no limit)
+    perKm: { type: Number, default: 0, min: 0 }, // airport-only rate; 0 = the vehicle's one-way rate
+    minKm: { type: Number, default: 0, min: 0 }, // older pricing only: minimum billable km
     driverAllowance: { type: Number, default: 0, min: 0 }, // flat per trip
     pickupFee: { type: Number, default: 0, min: 0 }, // extra for "Pickup from airport" (parking / waiting)
     dropFee: { type: Number, default: 0, min: 0 }, // extra for "Drop to airport"

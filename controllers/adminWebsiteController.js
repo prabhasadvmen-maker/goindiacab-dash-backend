@@ -8,7 +8,7 @@ import { DEFAULT_ZONES, ZONE_TRIP_TYPES, cleanKeywords, matchZone } from '../ser
 import Setting from '../models/Setting.js';
 import { invalidatePublicCaches } from '../services/webCache.js';
 import { getTripTypeMeta } from '../services/webMeta.js';
-import { TRIP_TYPES, calculateWebFare } from '../services/webFareService.js';
+import { TRIP_TYPES, calculateWebFare, airportSettings, airportSlab, AIRPORT_DEFAULTS } from '../services/webFareService.js';
 import { uploadBase64ToR2, getPresignedUrl } from '../services/r2Service.js';
 import { sendStatusUpdate, sendDriverAssignment } from '../services/webNotifyService.js';
 
@@ -167,7 +167,14 @@ export const createFareRule = handle(async (req, res) => {
 
 export const updateFareRule = handle(async (req, res) => {
   if (!isSuper(req)) return forbid(res);
-  const data = await WebFareRule.findByIdAndUpdate(req.params.id, await withUploadedImage(req.body), { returnDocument: 'after', runValidators: true });
+  const fields = await withUploadedImage(req.body);
+  if (fields.airport && typeof fields.airport === 'object') {
+    // Merge, so a client that sends only some airport fields never wipes the rest (e.g. the minimum fare).
+    const current = await WebFareRule.findById(req.params.id).select('airport').lean();
+    if (!current) return res.status(404).json({ success: false, message: 'Fare rule not found' });
+    fields.airport = { ...(current.airport || {}), ...fields.airport };
+  }
+  const data = await WebFareRule.findByIdAndUpdate(req.params.id, fields, { returnDocument: 'after', runValidators: true });
   if (!data) return res.status(404).json({ success: false, message: 'Fare rule not found' });
   res.json({ success: true, data });
 });
@@ -177,6 +184,112 @@ export const deleteFareRule = handle(async (req, res) => {
   const data = await WebFareRule.findByIdAndDelete(req.params.id);
   if (!data) return res.status(404).json({ success: false, message: 'Fare rule not found' });
   res.json({ success: true, message: 'Fare rule deleted' });
+});
+
+// ───────── Airport pricing (minimum fare + distance slabs) ─────────
+// Standard minimum fares from the pricing brief (Sedan ₹1,200 … Tempo Traveller ₹6,500). The dashboard offers
+// them as a starting point; nothing is saved until the admin presses Save.
+const STANDARD_AIRPORT_MIN_FARES = [
+  { match: /tempo/, label: 'Tempo Traveller', minFare: 6500 },
+  { match: /hycross/, label: 'Innova Hycross', minFare: 2500 },
+  { match: /crysta|innova/, label: 'Innova Crysta', minFare: 2200 },
+  { match: /ertiga/, label: 'Ertiga', minFare: 1500 },
+  { match: /sedan|dzire|etios/, label: 'Sedan', minFare: 1200 },
+];
+const standardMinFare = (rule) => {
+  const key = `${rule.vehicleType} ${rule.name}`.toLowerCase();
+  return STANDARD_AIRPORT_MIN_FARES.find((s) => s.match.test(key))?.minFare ?? null;
+};
+
+// Example distances: inside the minimum, just above it, the upper edge and just past it.
+const airportExampleKm = (s) => [...new Set([5, s.minFareKm, 20, 50, ...(s.slabMaxKm > 0 ? [s.slabMaxKm, s.slabMaxKm + 1] : [300])])]
+  .filter((k) => k > 0).sort((a, b) => a - b);
+
+const airportRow = (r) => {
+  const s = airportSettings(r);
+  return {
+    _id: r._id,
+    vehicleType: r.vehicleType,
+    name: r.name,
+    isActive: r.isActive !== false,
+    basicRate: Number(r.perKmOneway) || 0,
+    gstPercent: Number(r.gstPercent) || 0,
+    airport: { minFare: s.minFare, minFareKm: s.minFareKm, slabMaxKm: s.slabMaxKm, perKm: Number(r.airport?.perKm) || 0, driverAllowance: s.driverAllowance, pickupFee: s.pickupFee, dropFee: s.dropFee },
+    effectiveRate: s.perKm,
+    standardMinFare: standardMinFare(r),
+    // Customer totals (incl. GST) for a drop to the airport, from the same engine the website uses.
+    examples: airportExampleKm(s).map((km) => {
+      const f = calculateWebFare(r, { distanceKm: km, tripType: 'airport', airportDir: 'to' });
+      return { km, slab: airportSlab(s, km), baseFare: f.baseFare, total: f.total };
+    }),
+  };
+};
+
+export const getAirportPricing = handle(async (req, res) => {
+  const rules = await WebFareRule.find().sort({ sortOrder: 1, perKmOneway: 1 }).lean();
+  res.json({
+    success: true,
+    data: rules.map(airportRow),
+    meta: { defaults: AIRPORT_DEFAULTS, standard: STANDARD_AIRPORT_MIN_FARES.map(({ label, minFare }) => ({ label, minFare })) },
+  });
+});
+
+const isWhole = (v, lo, hi) => Number.isInteger(Number(v)) && v !== '' && v !== null && Number(v) >= lo && Number(v) <= hi;
+const isAmount = (v, lo, hi) => v !== '' && v !== null && Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
+
+// Saves the km slabs (same for every vehicle) and each vehicle's minimum fare and airport extras.
+export const saveAirportPricing = handle(async (req, res) => {
+  if (!isSuper(req)) return forbid(res);
+  const { minFareKm, slabMaxKm, vehicles } = req.body || {};
+  const problems = [];
+  if (!isWhole(minFareKm, 1, 100)) problems.push('Minimum fare distance must be a whole number of km from 1 to 100');
+  if (!isWhole(slabMaxKm, 0, 5000)) problems.push('Upper limit must be a whole number of km from 0 to 5000 (0 = no limit)');
+  else if (Number(slabMaxKm) > 0 && Number(slabMaxKm) <= Number(minFareKm)) problems.push('Upper limit must be more than the minimum fare distance');
+  if (!Array.isArray(vehicles) || !vehicles.length || vehicles.length > 50) problems.push('vehicles must be a list');
+  if (problems.length) return res.status(400).json({ success: false, message: problems.join('. ') });
+
+  const rules = await WebFareRule.find().select('_id name').lean();
+  const known = new Map(rules.map((r) => [String(r._id), r.name]));
+  const updates = [];
+  for (const v of vehicles) {
+    const name = known.get(String(v?.id));
+    if (!name) return res.status(400).json({ success: false, message: 'Unknown vehicle in the list. Reload the page and try again.' });
+    const bad = [];
+    if (!isAmount(v.minFare, 0, 100000)) bad.push('minimum fare (₹0–₹1,00,000)');
+    if (!isAmount(v.perKm ?? 0, 0, 1000)) bad.push('airport rate (₹0–₹1,000/km)');
+    for (const k of ['driverAllowance', 'pickupFee', 'dropFee']) if (!isAmount(v[k] ?? 0, 0, 20000)) bad.push(`${k} (₹0–₹20,000)`);
+    if (bad.length) return res.status(400).json({ success: false, message: `${name}: check ${bad.join(', ')}` });
+    updates.push({
+      updateOne: {
+        filter: { _id: v.id },
+        update: { $set: {
+          'airport.minFare': Math.round(Number(v.minFare)),
+          'airport.perKm': Math.round(Number(v.perKm || 0) * 10) / 10,
+          'airport.driverAllowance': Math.round(Number(v.driverAllowance || 0)),
+          'airport.pickupFee': Math.round(Number(v.pickupFee || 0)),
+          'airport.dropFee': Math.round(Number(v.dropFee || 0)),
+        } },
+      },
+    });
+  }
+  if (updates.length) await WebFareRule.bulkWrite(updates);
+  // The km slabs are one setting for the whole fleet.
+  await WebFareRule.updateMany({}, { $set: { 'airport.minFareKm': Number(minFareKm), 'airport.slabMaxKm': Number(slabMaxKm) } });
+  const saved = await WebFareRule.find().sort({ sortOrder: 1, perKmOneway: 1 }).lean();
+  res.json({ success: true, message: 'Airport pricing saved', data: saved.map(airportRow) });
+});
+
+// What a customer is charged for one airport trip, per vehicle, with the saved settings.
+export const previewAirportPricing = handle(async (req, res) => {
+  const km = Number(req.body?.distanceKm);
+  const dir = req.body?.airportDir === 'from' ? 'from' : 'to';
+  if (!Number.isFinite(km) || km < 0 || km > 6000) return res.status(400).json({ success: false, message: 'Enter a distance from 0 to 6000 km' });
+  const rules = await WebFareRule.find({ isActive: true }).sort({ sortOrder: 1, perKmOneway: 1 }).lean();
+  const data = rules.map((r) => {
+    const f = calculateWebFare(r, { distanceKm: km, tripType: 'airport', airportDir: dir });
+    return { vehicleType: r.vehicleType, name: r.name, ...f };
+  });
+  res.json({ success: true, data });
 });
 
 // ───────── Inclusions / exclusions (policies) ─────────
