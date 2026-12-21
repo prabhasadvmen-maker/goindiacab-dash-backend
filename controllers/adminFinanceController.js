@@ -129,7 +129,7 @@ export const getWebPayments = async (req, res) => {
     if (search) {
       const rx = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       filter.$or = [
-        { bookingId: rx }, { 'passenger.name': rx }, { 'passenger.mobile': rx },
+        { bookingId: rx }, { 'passenger.name': rx }, { 'passenger.mobile': rx }, { 'passenger.mobileIntl': rx },
         { 'payment.paymentId': rx }, { 'payment.orderId': rx },
       ];
     }
@@ -137,7 +137,7 @@ export const getWebPayments = async (req, res) => {
     const [total, data, summary] = await Promise.all([
       WebBooking.countDocuments(filter),
       WebBooking.find(filter)
-        .select('bookingId status passenger.name passenger.mobile trip.from trip.to trip.date fare payment createdAt')
+        .select('bookingId status passenger.name passenger.mobile passenger.mobileIntl trip.from trip.to trip.date fare payment createdAt')
         .sort({ 'payment.paidAt': -1, createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit),

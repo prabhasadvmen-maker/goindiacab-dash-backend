@@ -255,7 +255,7 @@ export const buildReceiptPdf = (booking, { brand = 'GoIndiaCab', supportPhone = 
 
   section('Passenger');
   kv('Name', passenger.name);
-  kv('Mobile', `+91 ${passenger.mobile}`);
+  kv('Mobile', passenger.mobileIntl || `+91 ${passenger.mobile}`);
   if (passenger.email) kv('Email', passenger.email);
   kv('Pickup address', passenger.pickupAddress);
   if (passenger.dropAddress) kv('Drop address', passenger.dropAddress);

@@ -4,6 +4,7 @@ import {
   suggestLocations, suggestDestinations, checkServiceable, reverseLocation, getDistance, listVehicleTypes, getWebConfig, validateCouponApi, listCouponsApi, calculateFareApi,
   createBooking, getBooking, downloadReceipt, createPaymentOrder, createDirectPaymentOrder, verifyPayment, notifyBookingConfirmed, getGoogleReviews,
 } from '../controllers/websiteController.js';
+import { razorpayWebhook } from '../controllers/paymentWebhookController.js';
 import { submitContactInquiry } from '../controllers/contactController.js';
 import { publicListBlogs, publicGetBlog } from '../controllers/adminBlogController.js';
 import { publicCache } from '../services/ttlCache.js';
@@ -40,6 +41,7 @@ router.get('/booking/:bookingId/receipt', limiter(30), downloadReceipt);
 router.post('/payment/create-order', limiter(10), createPaymentOrder);
 router.post('/payment/create-direct-order', limiter(10), createDirectPaymentOrder);
 router.post('/payment/verify', limiter(20), verifyPayment);
+router.post('/payment/webhook', razorpayWebhook); // called by Razorpay, signature-checked, no per-IP limit
 router.post('/notify/booking-confirmed', limiter(10), notifyBookingConfirmed);
 router.post('/contact', contactLimiter, submitContactInquiry);
 

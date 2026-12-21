@@ -1,6 +1,7 @@
 import axios from './httpClient.js';
 import WebFareRule from '../models/WebFareRule.js';
 import { calculateWebFare } from './webFareService.js';
+import { displayPhone, dialPhone } from './webPhone.js';
 
 // Transactional email via Brevo when EMAIL_ENABLED=true and BREVO_API_KEY + BREVO_FROM_EMAIL are set.
 // SMS has no provider wired for transactional messages yet (APITxT is OTP-only), so smsSent is always false.
@@ -92,7 +93,7 @@ const passengerRows = (booking) => {
   const { passenger } = booking;
   const rows = [
     kv('Name', esc(passenger.name)),
-    kv('Mobile', `+91 ${esc(passenger.mobile)}`),
+    kv('Mobile', esc(displayPhone(passenger))),
     kv('Pickup address', esc(passenger.pickupAddress)),
   ];
   if (passenger.dropAddress) rows.push(kv('Drop address', esc(passenger.dropAddress)));
@@ -305,7 +306,7 @@ const driverTripHtml = (booking, limits) => {
     ].join(''))}
     ${section('Passenger', [
       kv('Name', esc(passenger.name)),
-      kv('Mobile', `+91 ${esc(passenger.mobile)}`),
+      kv('Mobile', esc(displayPhone(passenger))),
       kv('Pickup address', esc(passenger.pickupAddress)),
       passenger.dropAddress ? kv('Drop address', esc(passenger.dropAddress)) : '',
       passenger.instructions ? kv('Instructions', esc(passenger.instructions)) : '',
@@ -378,8 +379,10 @@ const waReady = () =>
   !!process.env.WHATSAPP_PHONE_NUMBER_ID;
 
 const waPost = async (to, templateName, params) => {
-  const phone = String(to).replace(/\D/g, '');
-  const num = phone.startsWith('91') ? phone : `91${phone}`;
+  const raw = String(to).trim();
+  const phone = raw.replace(/\D/g, '');
+  // A number written with "+" already has its country code (e.g. "+447385955200"); anything else is an Indian number.
+  const num = raw.startsWith('+') || phone.startsWith('91') ? phone : `91${phone}`;
   await axios.post(
     `https://graph.facebook.com/v26.0/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`,
     {
@@ -396,7 +399,7 @@ const waPost = async (to, templateName, params) => {
   );
 };
 
-const sendWhatsApp = async (mobile, booking) => {
+export const sendWhatsApp = async (mobile, booking) => {
   if (!waReady() || !process.env.WHATSAPP_TEMPLATE_NAME) return false;
   const { trip, vehicle, fare, bookingId, passenger } = booking;
   const cash = fare.paymentOption === 'cash';
@@ -434,7 +437,7 @@ const sendOwnerWhatsApp = async (booking) => {
   // booking_confirmation template: {{1}}=name {{2}}=bookingId {{3}}=from {{4}}=to {{5}}=datetime {{6}}=cab {{7}}=payment
   try {
     await waPost(process.env.WHATSAPP_OWNER_PHONE, 'booking_confirmation', [
-      `${passenger.name} (${passenger.mobile})`,
+      `${passenger.name} (${dialPhone(passenger)})`,
       bookingId,
       trip.from,
       trip.to || 'Local',
@@ -466,7 +469,7 @@ const sendDriverWhatsApp = async (booking) => {
       trip.to || 'Local',
       `${fmtPickup(trip.date, trip.time)}`,
       `${[vehicle.name, vehicle.model].filter(Boolean).join(' ')}${distInfo ? ` | ${distInfo}` : ''}`,
-      `Collect ${collect} | Passenger: ${passenger.name}, +91${String(passenger.mobile).replace(/\D/g, '').replace(/^91/, '')} | Pickup: ${passenger.pickupAddress || trip.from}`,
+      `Collect ${collect} | Passenger: ${passenger.name}, ${passenger.mobileIntl || `+91${String(passenger.mobile).replace(/\D/g, '').replace(/^91/, '')}`} | Pickup: ${passenger.pickupAddress || trip.from}`,
     ]);
     return true;
   } catch (err) {
@@ -488,7 +491,7 @@ const sendUserDriverAssignedWhatsApp = async (booking) => {
   const driverPhone = d.phone ? `+91${String(d.phone).replace(/\D/g, '').replace(/^91/, '')}` : '';
   const vehicleInfo = [d.vehicleNumber, d.vehicleModel || [vehicle.name, vehicle.model].filter(Boolean).join(' ')].filter(Boolean).join(' | ');
   try {
-    await waPost(passenger.mobile, 'booking_confirmation', [
+    await waPost(dialPhone(passenger), 'booking_confirmation', [
       passenger.name,
       bookingId,
       trip.from,
@@ -528,7 +531,7 @@ const sendMail = async ({ to, name, subject, html }) => {
 };
 
 // Receipt after a verified payment. Return shape is stored on booking.notification.
-export const sendBookingConfirmation = async (booking) => {
+export const sendBookingConfirmation = async (booking, { skipCustomerWhatsApp = false } = {}) => {
   const result = { emailSent: false, smsSent: false, whatsappSent: false };
   if (emailReady() && booking.passenger.email) {
     result.emailSent = await sendMail({
@@ -540,8 +543,8 @@ export const sendBookingConfirmation = async (booking) => {
       html: receiptHtml(booking, await limitsOf(booking)),
     });
   }
-  if (booking.passenger.mobile) {
-    result.whatsappSent = await sendWhatsApp(booking.passenger.mobile, booking);
+  if (booking.passenger.mobile && !skipCustomerWhatsApp) {
+    result.whatsappSent = await sendWhatsApp(dialPhone(booking.passenger), booking);
   }
   sendOwnerWhatsApp(booking).catch(() => {});
   return result;

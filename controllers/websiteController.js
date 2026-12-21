@@ -13,6 +13,8 @@ import { calculateWebFare, splitPayment, TRIP_TYPES, AIRPORT_DIRS } from '../ser
 import { findZoneForTrip, getActiveZones, publicZone } from '../services/webZoneService.js';
 import { findLocalCityForTrip } from '../services/webLocalPricingService.js';
 import { sendBookingConfirmation } from '../services/webNotifyService.js';
+import { markBookingPaid, bookingOwnsOrder } from '../services/webPaymentService.js';
+import { toInternationalPhone } from '../services/webPhone.js';
 import { applyCoupon, listPublicCoupons, normalizeCode } from '../services/webCouponService.js';
 import WebCoupon from '../models/WebCoupon.js';
 import GoogleReview from '../models/GoogleReview.js';
@@ -492,7 +494,7 @@ export const createBooking = async (req, res) => {
     const booking = await WebBooking.create({
       bookingId: newBookingId(),
       passenger: {
-        name, mobile, email, pickupAddress,
+        name, mobile, mobileIntl: toInternationalPhone(passenger.mobile), email, pickupAddress,
         dropAddress: passenger.dropAddress || '', instructions: passenger.instructions || '',
       },
       trip: {
@@ -622,7 +624,9 @@ export const createPaymentOrder = async (req, res) => {
       return fail(res, 502, 'PAYMENT_GATEWAY_ERROR', 'Could not start payment. Please try again.');
     }
 
+    // Keep every order: a retry creates a new one, but the customer may still complete payment on an earlier one.
     booking.payment.orderId = order.id;
+    booking.payment.orderIds = [...new Set([...(booking.payment.orderIds || []), order.id])];
     booking.payment.status = 'pending';
     await booking.save();
 
@@ -642,7 +646,7 @@ export const verifyPayment = async (req, res) => {
     }
     const booking = await WebBooking.findOne({ bookingId: String(bookingId).toUpperCase() });
     if (!booking) return fail(res, 404, 'BOOKING_NOT_FOUND', 'Booking not found');
-    if (booking.payment.orderId !== razorpay_order_id) {
+    if (!bookingOwnsOrder(booking, razorpay_order_id)) {
       return fail(res, 400, 'ORDER_MISMATCH', 'Payment verification failed');
     }
     if (booking.payment.status === 'paid') {
@@ -661,27 +665,10 @@ export const verifyPayment = async (req, res) => {
       return fail(res, 400, 'SIGNATURE_MISMATCH', 'Payment verification failed');
     }
 
-    booking.payment.status = 'paid';
-    booking.payment.paymentId = razorpay_payment_id;
-    booking.payment.paidAmount = booking.fare.paymentOption === 'cash' ? booking.fare.total : booking.fare.paidNow;
-    booking.payment.paidAt = new Date();
-    // if was cash booking, upgrade to full online payment
-    if (booking.fare.paymentOption === 'cash') {
-      booking.fare.paymentOption = 'full';
-      booking.fare.paidNow = booking.fare.total;
-      booking.fare.payLater = 0;
-    }
-    await booking.save();
-    if (booking.fare.couponCode) {
-      WebCoupon.updateOne({ code: booking.fare.couponCode }, { $inc: { usedCount: 1 } }).catch(() => {});
-    }
+    // Shared with the Razorpay webhook: whichever reaches the server first marks the booking paid, once.
+    const { booking: paid } = await markBookingPaid(booking, { orderId: razorpay_order_id, paymentId: razorpay_payment_id });
 
-    // Fire-and-forget confirmation; failure must not affect the payment response.
-    sendBookingConfirmation(booking)
-      .then(async (r) => { booking.notification = r; await booking.save(); })
-      .catch(() => {});
-
-    res.json({ success: true, bookingId: booking.bookingId, paymentId: razorpay_payment_id, status: 'paid' });
+    res.json({ success: true, bookingId: paid.bookingId, paymentId: paid.payment.paymentId || razorpay_payment_id, status: 'paid' });
   } catch (err) {
     console.error('verifyPayment:', err);
     fail(res, 500, 'SERVER_ERROR', 'Could not verify payment');
@@ -691,10 +678,11 @@ export const verifyPayment = async (req, res) => {
 // POST /api/payment/create-direct-order - no booking needed, just name/phone/amount
 export const createDirectPaymentOrder = async (req, res) => {
   try {
-    const { name, phone, email, amount } = req.body || {};
+    const { name, email, amount } = req.body || {};
+    const phone = toInternationalPhone(req.body?.phone);
     const amountNum = Number(amount);
     if (!name || String(name).trim().length < 2) return fail(res, 400, 'VALIDATION_ERROR', 'Name is required');
-    if (!phone || String(phone).replace(/\D/g, '').length < 5) return fail(res, 400, 'VALIDATION_ERROR', 'Valid phone number is required');
+    if (!phone) return fail(res, 400, 'VALIDATION_ERROR', 'Valid phone number is required');
     if (!amountNum || amountNum < 1) return fail(res, 400, 'VALIDATION_ERROR', 'Valid amount is required');
     const amountPaise = Math.round(amountNum * 100);
     if (amountPaise < 100) return fail(res, 400, 'INVALID_AMOUNT', 'Amount must be at least ₹1');
@@ -706,7 +694,7 @@ export const createDirectPaymentOrder = async (req, res) => {
         amount: amountPaise,
         currency: 'INR',
         receipt: 'DIRECT-' + Date.now(),
-        notes: { name: String(name).trim(), phone: String(phone).replace(/\D/g, '').slice(-10), email: String(email || '') },
+        notes: { name: String(name).trim(), phone, email: String(email || '') },
       });
     } catch (rzpErr) {
       const rzpCode = rzpErr?.error?.code || '';

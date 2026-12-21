@@ -11,7 +11,8 @@ const webBookingSchema = new mongoose.Schema(
     },
     passenger: {
       name: { type: String, required: true },
-      mobile: { type: String, required: true, index: true },
+      mobile: { type: String, required: true, index: true }, // last 10 digits: duplicate / coupon checks
+      mobileIntl: { type: String, default: '' }, // full international number with the country code, e.g. +447385955200
       email: { type: String, default: '' },
       pickupAddress: { type: String, required: true },
       dropAddress: { type: String, default: '' },
@@ -98,7 +99,8 @@ const webBookingSchema = new mongoose.Schema(
     },
     payment: {
       status: { type: String, enum: ['pending', 'paid', 'failed'], default: 'pending' },
-      orderId: { type: String, default: '' },
+      orderId: { type: String, default: '' }, // the latest Razorpay order
+      orderIds: { type: [String], default: [], index: true }, // every order made for this booking (each retry creates one)
       paymentId: { type: String, default: '' },
       paidAmount: { type: Number, default: 0 },
       paidAt: { type: Date, default: null },
