@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { sendOTP, verifyOTP } from '../services/otpService.js';
+import { toLoginPhone } from '../services/webPhone.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -156,10 +157,10 @@ export const login = async (req, res) => {
 // ────────────────────────────────────────────────────────────────────────────
 export const sendUserOTP = async (req, res) => {
   try {
-    const { phone } = req.body;
+    const phone = toLoginPhone(req.body.phone);
 
-    if (!phone || !/^\d{10}$/.test(phone)) {
-      return res.status(400).json({ success: false, message: 'Please provide a valid 10-digit phone number.' });
+    if (!phone) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid phone number.' });
     }
 
     await sendOTP(phone);
@@ -179,10 +180,10 @@ export const sendUserOTP = async (req, res) => {
 // ────────────────────────────────────────────────────────────────────────────
 export const resendUserOTP = async (req, res) => {
   try {
-    const { phone } = req.body;
+    const phone = toLoginPhone(req.body.phone);
 
-    if (!phone || !/^\d{10}$/.test(phone)) {
-      return res.status(400).json({ success: false, message: 'Please provide a valid 10-digit phone number.' });
+    if (!phone) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid phone number.' });
     }
 
     await sendOTP(phone);
@@ -206,7 +207,8 @@ export const resendUserOTP = async (req, res) => {
 // ────────────────────────────────────────────────────────────────────────────
 export const verifyUserOTP = async (req, res) => {
   try {
-    const { phone, otp, name, referralCode } = req.body;
+    const { otp, name, referralCode } = req.body;
+    const phone = toLoginPhone(req.body.phone);
 
     if (!phone || !otp) {
       return res.status(400).json({ success: false, message: 'Phone and OTP are required.' });

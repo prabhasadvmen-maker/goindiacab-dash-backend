@@ -14,6 +14,17 @@ export const toInternationalPhone = (raw) => {
   return '';
 };
 
+/**
+ * Phone as used for customer login (OTP). Indian numbers stay the 10 digits every existing account uses;
+ * any other country is kept as "+<country code><number>". Returns '' when the number is not usable.
+ */
+export const toLoginPhone = (raw) => {
+  const s = String(raw || '').trim();
+  if (/^\d{10}$/.test(s)) return s;
+  if (s.startsWith('+91')) return /^\+91\d{10}$/.test(s) ? s.slice(3) : '';
+  return /^\+\d{8,15}$/.test(s) ? s : '';
+};
+
 /** The passenger's number as shown in mails / receipts: international form, or "+91 <mobile>" for older bookings. */
 export const displayPhone = (passenger = {}) => passenger.mobileIntl || `+91 ${passenger.mobile || ''}`.trim();
 

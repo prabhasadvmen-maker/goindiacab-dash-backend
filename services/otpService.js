@@ -28,7 +28,10 @@ export const sendOTP = async (phone) => {
   }
 
   const otp = generateOTP();
-  const num = phone.startsWith('91') ? phone : `91${phone}`;
+  // "+447385955200" is already international; a plain 10-digit number is Indian (a number that merely starts
+  // with 91, like 9123456789, still needs the 91 added).
+  const digits = String(phone).replace(/\D/g, '');
+  const num = String(phone).startsWith('+') ? digits : digits.length === 10 ? `91${digits}` : digits.startsWith('91') ? digits : `91${digits}`;
 
   const waRes = await axios.post(
     `https://graph.facebook.com/v26.0/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`,
